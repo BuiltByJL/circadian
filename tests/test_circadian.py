@@ -1,0 +1,145 @@
+import json
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+from circadian.cli import check_message, main
+from circadian.gitdata import Commit, read_commits
+from circadian.report import render
+from circadian.stats import build_profile, wilson
+from circadian.szz import is_fix, trace
+
+from tests.helpers import commit, init
+
+FAR_FUTURE = datetime(2030, 1, 1, tzinfo=timezone.utc)
+
+
+def c(subject: str) -> Commit:
+    return Commit("a" * 40, ("b" * 40,), "x", "x@y", datetime(2024, 1, 1, tzinfo=timezone.utc), subject)
+
+
+class FixDetection(unittest.TestCase):
+    def test_fix_words(self):
+        self.assertTrue(is_fix(c("Fix crash when list is empty")))
+        self.assertTrue(is_fix(c("fixes #12: off by one")))
+        self.assertTrue(is_fix(c("hotfix: null pointer")))
+
+    def test_not_fixes(self):
+        self.assertFalse(is_fix(c("Add login page")))
+        self.assertFalse(is_fix(c("Fix typo in README")))
+        self.assertFalse(is_fix(c("prefix all routes with /api")))  # 'prefix' is not 'fix'
+
+
+class Wilson(unittest.TestCase):
+    def test_known_values(self):
+        lo, hi = wilson(10, 100)
+        self.assertAlmostEqual(lo, 0.0552, places=3)
+        self.assertAlmostEqual(hi, 0.1744, places=3)
+
+    def test_empty(self):
+        self.assertEqual(wilson(0, 0), (0.0, 1.0))
+
+
+class TraceOnRealGit(unittest.TestCase):
+    """A 2 AM commit writes a bug; a noon commit fixes it. The 2 AM commit must be blamed."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self.tmp.name) / "r"
+        init(self.repo)
+        self.base = commit(self.repo, {"app.py": "a = 1\nb = 2\nc = 3\n"}, "start", "2024-03-01T10:00:00-05:00")
+        self.bad = commit(self.repo, {"app.py": "a = 1\nb = 20\nc = 3\n"}, "tweak b", "2024-03-02T02:15:00-05:00")
+        self.add = commit(self.repo, {"app.py": "a = 1\nb = 20\nc = 3\nd = 4\n"}, "add d", "2024-03-03T15:00:00-05:00")
+        self.fix = commit(self.repo, {"app.py": "a = 1\nb = 2\nc = 3\nd = 4\n"}, "Fix wrong b value",
+                          "2024-03-04T12:00:00-05:00")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_hour_is_author_local_time(self):
+        commits = {x.sha: x for x in read_commits(str(self.repo))}
+        self.assertEqual(commits[self.bad].hour, 2)  # 02:15 on the author's clock, not UTC 07:15
+
+    def test_blames_the_commit_that_wrote_the_line(self):
+        commits = read_commits(str(self.repo))
+        res = trace(str(self.repo), commits)
+        self.assertEqual(res.fix_commits, [self.fix])
+        self.assertIn(self.bad, res.induced)
+        self.assertNotIn(self.add, res.induced)
+        self.assertNotIn(self.base, res.induced)
+
+    def test_profile_counts(self):
+        commits = read_commits(str(self.repo))
+        res = trace(str(self.repo), commits)
+        p = build_profile(commits, res.induced, settle_days=0, now=FAR_FUTURE)
+        self.assertEqual(p.total, 4)
+        self.assertEqual(p.needed_fix, 1)
+        self.assertEqual(p.hours[2].needed_fix, 1)
+        self.assertEqual(p.blocks[0].needed_fix, 1)
+
+    def test_recent_commits_left_out(self):
+        commits = read_commits(str(self.repo))
+        p = build_profile(commits, {}, settle_days=30, now=datetime(2024, 3, 10, tzinfo=timezone.utc))
+        self.assertEqual(p.total, 0)
+        self.assertEqual(p.excluded_recent, 4)
+
+    def test_report_command_writes_html_and_cache(self):
+        out = Path(self.tmp.name) / "r.html"
+        rc = main(["report", str(self.repo), "-o", str(out), "--settle-days", "0"])
+        self.assertEqual(rc, 0)
+        self.assertIn("<svg", out.read_text())
+        cache = json.loads((self.repo / ".git" / "circadian.json").read_text())
+        self.assertEqual(cache["everyone"]["needed_fix"], 1)
+
+    def test_install_hook_never_overwrites(self):
+        hook = self.repo / ".git" / "hooks" / "pre-commit"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\necho mine\n")
+        self.assertEqual(main(["install-hook", str(self.repo)]), 1)
+        self.assertEqual(hook.read_text(), "#!/bin/sh\necho mine\n")
+
+    def test_install_hook_fresh(self):
+        self.assertEqual(main(["install-hook", str(self.repo)]), 0)
+        self.assertIn("circadian check", (self.repo / ".git" / "hooks" / "pre-commit").read_text())
+
+
+def fake_cache(late_commits: int, late_bad: int, other_commits: int, other_bad: int) -> dict:
+    """A profile where midnight-4 AM has its own rate and every other hour shares another."""
+    from circadian.stats import Bucket, Profile, BLOCK_NAMES, BLOCKS
+
+    hours = [Bucket(f"{h:02d}:00", 0, 0) for h in range(24)]
+    hours[1] = Bucket("01:00", late_commits, late_bad)
+    hours[14] = Bucket("14:00", other_commits, other_bad)
+    blocks = [Bucket(BLOCK_NAMES[(a, z)], sum(h.commits for h in hours[a:z]), sum(h.needed_fix for h in hours[a:z]))
+              for a, z in BLOCKS]
+    total = late_commits + other_commits
+    p = Profile("everyone", total, late_bad + other_bad, hours, blocks, 0)
+    return {"everyone": p.to_dict(), "people": {}}
+
+
+class Check(unittest.TestCase):
+    def test_warns_at_risky_hour(self):
+        cache = fake_cache(200, 60, 2000, 200)  # 30% late vs 10% otherwise
+        risky, msg = check_message(cache, None, 2)
+        self.assertTrue(risky)
+        self.assertIn("x as often", msg)
+
+    def test_quiet_at_normal_hour(self):
+        cache = fake_cache(200, 60, 2000, 200)
+        risky, _ = check_message(cache, None, 14)
+        self.assertFalse(risky)
+
+    def test_no_warning_when_data_is_thin(self):
+        cache = fake_cache(5, 3, 2000, 200)  # 60% but only 5 commits
+        risky, _ = check_message(cache, None, 2)
+        self.assertFalse(risky)
+
+    def test_render_handles_empty_profile(self):
+        p = build_profile([], {})
+        html = render("empty", p, {"analysed": 0, "fixes": 0, "settle_days": 30})
+        self.assertIn("Not enough history", html)
+
+
+if __name__ == "__main__":
+    unittest.main()

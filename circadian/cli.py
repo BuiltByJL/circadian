@@ -1,0 +1,187 @@
+"""Command line: circadian report | check | install-hook."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+
+from . import __version__
+from .gitdata import GitError, git, is_repo, read_commits
+from .report import MIN_COMMITS, pct, render
+from .stats import Bucket, Profile, build_profile
+from .szz import trace
+
+CACHE = "circadian.json"
+
+
+def _git_dir(repo: str) -> Path:
+    d = Path(git(repo, "rev-parse", "--git-dir").strip())
+    return d if d.is_absolute() else Path(repo) / d
+
+
+def _progress(i: int, n: int) -> None:
+    if sys.stderr.isatty() and (i == n or i % 10 == 0):
+        print(f"\r  tracing fix commits: {i}/{n}", end="" if i < n else "\n", file=sys.stderr)
+
+
+def cmd_report(a: argparse.Namespace) -> int:
+    repo = os.path.abspath(a.repo)
+    if not is_repo(repo):
+        print(f"Not a git repository: {repo}", file=sys.stderr)
+        return 2
+    print(f"Reading history of {repo} ...", file=sys.stderr)
+    commits = read_commits(repo, since=a.since)
+    if not commits:
+        print("No commits found.", file=sys.stderr)
+        return 1
+    res = trace(repo, commits, max_fixes=a.max_fixes, progress=_progress)
+    everyone = build_profile(commits, res.induced, settle_days=a.settle_days)
+    top = Counter(c.email for c in commits).most_common(a.people)
+    people = []
+    for email, _ in top:
+        p = build_profile(commits, res.induced, who=email, email=email, settle_days=a.settle_days)
+        if p.total >= MIN_COMMITS:
+            people.append(p)
+    meta = {"analysed": len(commits), "fixes": len(res.fix_commits), "settle_days": a.settle_days}
+    name = a.name or Path(repo).name
+    out = Path(a.output or f"circadian-{name}.html")
+    out.write_text(render(name, everyone, meta, people if a.people else None), encoding="utf-8")
+    cache = {
+        "version": __version__,
+        "made": datetime.now().isoformat(timespec="seconds"),
+        "repo": name,
+        "meta": meta,
+        "everyone": everyone.to_dict(),
+        "people": {p.who: p.to_dict() for p in people},
+    }
+    if not a.no_cache:
+        (_git_dir(repo) / CACHE).write_text(json.dumps(cache, indent=1), encoding="utf-8")
+    if a.json:
+        Path(a.json).write_text(json.dumps(cache, indent=1), encoding="utf-8")
+    print(f"Report written: {out.resolve()}", file=sys.stderr)
+    print(f"{len(commits)} commits, {len(res.fix_commits)} fix commits traced, "
+          f"{everyone.needed_fix} of {everyone.total} settled commits later needed a fix ({pct(everyone.baseline)}).")
+    for b in everyone.blocks:
+        print(f"  {b.label:<14} {b.commits:>6} commits  {pct(b.rate) if b.commits else '-':>6}  "
+              f"{b.verdict(everyone.baseline, MIN_COMMITS)}")
+    return 0
+
+
+def _profile_from_dict(d: dict) -> Profile:
+    def buckets(items):
+        return [Bucket(x["label"], x["commits"], x["needed_fix"]) for x in items]
+
+    return Profile(who=d["who"], total=d["total"], needed_fix=d["needed_fix"], hours=buckets(d["hours"]),
+                   blocks=buckets(d["blocks"]), excluded_recent=d.get("excluded_recent", 0))
+
+
+def check_message(cache: dict, email: str | None, hour: int) -> tuple[bool, str]:
+    """Return (risky, message) for committing at `hour`."""
+    profile = _profile_from_dict(cache["everyone"])
+    whose = "this repo's"
+    mine = cache.get("people", {}).get(email or "")
+    if mine:
+        p = _profile_from_dict(mine)
+        if p.block_for_hour(hour).commits >= MIN_COMMITS:
+            profile, whose = p, "your own"
+    block = profile.block_for_hour(hour)
+    verdict = block.verdict(profile.baseline, MIN_COMMITS)
+    if verdict != "riskier than usual":
+        return False, f"circadian: {block.label} looks {verdict} in {whose} history. Commit away."
+    ratio = block.rate / profile.baseline if profile.baseline else 0
+    msg = (
+        f"\n  circadian: it's {block.label.lower()} on your clock.\n"
+        f"  In {whose} history, commits from this time later needed a fix {ratio:.1f}x as often\n"
+        f"  ({pct(block.rate)} vs {pct(profile.baseline)} average, {block.commits} commits).\n"
+        "  Before you commit: re-read the diff (git diff --staged), run the tests,\n"
+        "  or park it until morning (git stash). This is a nudge, not a block.\n"
+    )
+    return True, msg
+
+
+def cmd_check(a: argparse.Namespace) -> int:
+    repo = os.path.abspath(a.repo)
+    try:
+        path = _git_dir(repo) / CACHE
+    except GitError:
+        return 0  # never break a commit because of us
+    if not path.exists():
+        if a.verbose:
+            print("circadian: no profile yet. Run `circadian report .` first.", file=sys.stderr)
+        return 0
+    cache = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        email = git(repo, "config", "user.email").strip().lower()
+    except GitError:
+        email = None
+    hour = a.hour
+    if hour is None and os.environ.get("CIRCADIAN_FAKE_HOUR"):  # for demos and videos only
+        hour = int(os.environ["CIRCADIAN_FAKE_HOUR"])
+    if hour is None:
+        hour = datetime.now().hour
+    risky, msg = check_message(cache, email, hour)
+    if risky or a.verbose:
+        print(msg, file=sys.stderr)
+    return 1 if (risky and a.strict) else 0
+
+
+HOOK = """#!/bin/sh
+# circadian pre-commit nudge (installed by `circadian install-hook`)
+PYTHONPATH="{pkg}${{PYTHONPATH:+:$PYTHONPATH}}" "{py}" -m circadian check . {strict}|| exit 1
+exit 0
+"""
+
+
+def cmd_install_hook(a: argparse.Namespace) -> int:
+    repo = os.path.abspath(a.repo)
+    hooks = _git_dir(repo) / "hooks"
+    hooks.mkdir(exist_ok=True)
+    target = hooks / "pre-commit"
+    if target.exists() and not a.force:
+        print(f"A pre-commit hook already exists at {target}. Not touching it. "
+              "Add this line to it instead:\n  python3 -m circadian check .", file=sys.stderr)
+        return 1
+    pkg = str(Path(__file__).resolve().parent.parent)
+    target.write_text(HOOK.format(pkg=pkg, py=sys.executable, strict="--strict " if a.strict else ""), encoding="utf-8")
+    target.chmod(0o755)
+    print(f"Installed: {target}", file=sys.stderr)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="circadian", description="What time of day does a repo write its bugs?")
+    ap.add_argument("--version", action="version", version=__version__)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    r = sub.add_parser("report", help="analyse a repo and write an HTML clock report")
+    r.add_argument("repo", nargs="?", default=".")
+    r.add_argument("-o", "--output")
+    r.add_argument("--name", help="name shown in the report")
+    r.add_argument("--since", help="only commits after this date, e.g. 2020-01-01")
+    r.add_argument("--max-fixes", type=int, default=400, help="newest N fix commits to trace (default 400)")
+    r.add_argument("--settle-days", type=int, default=30, help="ignore commits newer than this (default 30)")
+    r.add_argument("--people", type=int, default=5, help="top N committers to profile (0 = none)")
+    r.add_argument("--json", help="also write the numbers to this JSON file")
+    r.add_argument("--no-cache", action="store_true", help="don't save the profile inside .git/")
+    r.set_defaults(fn=cmd_report)
+
+    c = sub.add_parser("check", help="warn if now is a risky hour (used by the hook)")
+    c.add_argument("repo", nargs="?", default=".")
+    c.add_argument("--hour", type=int, help="pretend it is this hour (0-23)")
+    c.add_argument("--strict", action="store_true", help="exit 1 at risky hours (blocks the commit)")
+    c.add_argument("-v", "--verbose", action="store_true")
+    c.set_defaults(fn=cmd_check)
+
+    h = sub.add_parser("install-hook", help="add a pre-commit nudge to a repo")
+    h.add_argument("repo", nargs="?", default=".")
+    h.add_argument("--strict", action="store_true")
+    h.add_argument("--force", action="store_true", help="replace an existing pre-commit hook")
+    h.set_defaults(fn=cmd_install_hook)
+
+    a = ap.parse_args(argv)
+    return a.fn(a)

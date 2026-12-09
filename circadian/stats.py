@@ -1,0 +1,118 @@
+"""Turn traced commits into hour-of-day risk numbers with honest uncertainty."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta, timezone
+
+from .gitdata import Commit
+
+BLOCKS = [(0, 4), (4, 8), (8, 12), (12, 16), (16, 20), (20, 24)]
+BLOCK_NAMES = {
+    (0, 4): "Midnight-4 AM",
+    (4, 8): "4-8 AM",
+    (8, 12): "8 AM-noon",
+    (12, 16): "Noon-4 PM",
+    (16, 20): "4-8 PM",
+    (20, 24): "8 PM-midnight",
+}
+
+
+def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    """95% Wilson score interval for k successes out of n."""
+    if n == 0:
+        return (0.0, 1.0)
+    p = k / n
+    denom = 1 + z * z / n
+    centre = (p + z * z / (2 * n)) / denom
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / denom
+    return (max(0.0, centre - half), min(1.0, centre + half))
+
+
+@dataclass
+class Bucket:
+    label: str
+    commits: int
+    needed_fix: int
+
+    @property
+    def rate(self) -> float:
+        return self.needed_fix / self.commits if self.commits else 0.0
+
+    def interval(self) -> tuple[float, float]:
+        return wilson(self.needed_fix, self.commits)
+
+    def verdict(self, baseline: float, min_commits: int = 20) -> str:
+        if self.commits < min_commits:
+            return "too little data"
+        lo, hi = self.interval()
+        if lo > baseline:
+            return "riskier than usual"
+        if hi < baseline:
+            return "safer than usual"
+        return "not clearly different"
+
+    def to_dict(self, baseline: float) -> dict:
+        lo, hi = self.interval()
+        return {**asdict(self), "rate": self.rate, "low": lo, "high": hi, "verdict": self.verdict(baseline)}
+
+
+@dataclass
+class Profile:
+    who: str  # "everyone" or an email
+    total: int
+    needed_fix: int
+    hours: list[Bucket]
+    blocks: list[Bucket]
+    excluded_recent: int
+
+    @property
+    def baseline(self) -> float:
+        return self.needed_fix / self.total if self.total else 0.0
+
+    def block_for_hour(self, hour: int) -> Bucket:
+        for (a, b), bucket in zip(BLOCKS, self.blocks):
+            if a <= hour < b:
+                return bucket
+        raise ValueError(hour)
+
+    def to_dict(self) -> dict:
+        return {
+            "who": self.who,
+            "total": self.total,
+            "needed_fix": self.needed_fix,
+            "baseline": self.baseline,
+            "excluded_recent": self.excluded_recent,
+            "hours": [b.to_dict(self.baseline) for b in self.hours],
+            "blocks": [b.to_dict(self.baseline) for b in self.blocks],
+        }
+
+
+def build_profile(commits: list[Commit], induced: dict[str, list[str]], who: str = "everyone",
+                  email: str | None = None, settle_days: int = 30, now: datetime | None = None) -> Profile:
+    """Count commits and fix-inducing commits per hour.
+
+    Commits newer than `settle_days` are left out: nobody has had time to find their bugs yet.
+    """
+    now = now or datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=settle_days)
+    hours = [Bucket(f"{h:02d}:00", 0, 0) for h in range(24)]
+    excluded = 0
+    for c in commits:
+        if email and c.email != email:
+            continue
+        if c.when > cutoff:
+            excluded += 1
+            continue
+        b = hours[c.hour]
+        b.commits += 1
+        if c.sha in induced:
+            b.needed_fix += 1
+    blocks = []
+    for a, z in BLOCKS:
+        blocks.append(Bucket(BLOCK_NAMES[(a, z)], sum(h.commits for h in hours[a:z]),
+                             sum(h.needed_fix for h in hours[a:z])))
+    total = sum(h.commits for h in hours)
+    bad = sum(h.needed_fix for h in hours)
+    return Profile(who=who, total=total, needed_fix=bad, hours=hours, blocks=blocks, excluded_recent=excluded)

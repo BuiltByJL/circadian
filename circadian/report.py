@@ -1,0 +1,180 @@
+"""Write a single self-contained HTML report with a 24-hour clock chart."""
+
+from __future__ import annotations
+
+import html
+import math
+from datetime import datetime
+
+from .stats import Profile
+
+# Sequential blue ramp (light -> dark), from the dataviz reference palette.
+RAMP = ["#84b9f3", "#6aabf1", "#519ced", "#338ced", "#257de0", "#2370cd", "#1b64be", "#1757ac", "#0f4a96"]
+VERDICT_STYLE = {
+    "riskier than usual": ("#dc3c3d", "▲"),
+    "safer than usual": ("#0aac23", "▼"),
+    "not clearly different": ("#9c9c9c", "●"),
+    "too little data": ("#9c9c9c", "○"),
+}
+MIN_COMMITS = 20
+
+
+def pct(x: float) -> str:
+    return f"{100 * x:.0f}%" if x >= 0.1 else f"{100 * x:.1f}%"
+
+
+def _hour_label(h: int) -> str:
+    if h == 0:
+        return "12a"
+    if h == 12:
+        return "12p"
+    return f"{h % 12}{'a' if h < 12 else 'p'}"
+
+
+def clock_svg(profile: Profile, size: int = 460) -> str:
+    """Radial bar chart: one wedge per hour, length = share of commits that later needed a fix."""
+    cx = cy = size / 2
+    inner, outer = 62, size / 2 - 40
+    usable = [b.rate for b in profile.hours if b.commits >= MIN_COMMITS]
+    top = max(usable + [profile.baseline * 1.5, 0.01])
+
+    def radius(rate: float) -> float:
+        return inner + (outer - inner) * min(rate / top, 1.0)
+
+    def point(r: float, angle: float) -> tuple[float, float]:
+        return cx + r * math.sin(angle), cy - r * math.cos(angle)
+
+    parts = [f'<svg viewBox="0 0 {size} {size}" role="img" class="clock" '
+             f'aria-label="24-hour clock: share of commits per hour that later needed a fix">']
+    # hatch for thin-data hours
+    parts.append('<defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" '
+                 'patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" '
+                 'stroke="var(--text-secondary)" stroke-width="1.2"/></pattern></defs>')
+    # faint guide ring at the outer edge
+    parts.append(f'<circle cx="{cx}" cy="{cy}" r="{outer}" fill="none" stroke="var(--grid)" stroke-width="1"/>')
+    gap = math.radians(1.2)  # 2px-ish surface gap between wedges
+    for h, b in enumerate(profile.hours):
+        a0 = math.radians(h * 15) + gap
+        a1 = math.radians((h + 1) * 15) - gap
+        r = radius(b.rate) if b.commits else inner + 2
+        thin = b.commits < MIN_COMMITS
+        if thin:
+            fill = "url(#hatch)"
+        else:
+            step = min(int(b.rate / top * (len(RAMP) - 1) + 0.5), len(RAMP) - 1)
+            fill = RAMP[step]
+        x0, y0 = point(inner, a0)
+        x1, y1 = point(r, a0)
+        x2, y2 = point(r, a1)
+        x3, y3 = point(inner, a1)
+        d = (f"M{x0:.1f},{y0:.1f} L{x1:.1f},{y1:.1f} A{r:.1f},{r:.1f} 0 0 1 {x2:.1f},{y2:.1f} "
+             f"L{x3:.1f},{y3:.1f} A{inner},{inner} 0 0 0 {x0:.1f},{y0:.1f} Z")
+        lo, hi = b.interval()
+        tip = (f"{_hour_label(h)}-{_hour_label((h + 1) % 24)}: {b.needed_fix} of {b.commits} commits later needed a fix "
+               f"({pct(b.rate)}; 95% range {pct(lo)}-{pct(hi)})" + (" - too little data" if thin else ""))
+        parts.append(f'<path class="wedge" d="{d}" fill="{fill}" stroke="var(--surface)" stroke-width="1">'
+                     f'<title>{html.escape(tip)}</title></path>')
+    # baseline ring
+    rb = radius(profile.baseline)
+    parts.append(f'<circle cx="{cx}" cy="{cy}" r="{rb:.1f}" fill="none" stroke="var(--text-primary)" '
+                 f'stroke-width="1.5" stroke-dasharray="4 4"><title>Repo average: {pct(profile.baseline)}</title></circle>')
+    # hour labels every 3 hours
+    for h in range(0, 24, 3):
+        x, y = point(outer + 18, math.radians(h * 15))
+        parts.append(f'<text x="{x:.1f}" y="{y:.1f}" class="hl" text-anchor="middle" dominant-baseline="middle">'
+                     f'{_hour_label(h)}</text>')
+    parts.append(f'<text x="{cx}" y="{cy - 8}" class="cbig" text-anchor="middle">{pct(profile.baseline)}</text>')
+    parts.append(f'<text x="{cx}" y="{cy + 14}" class="csmall" text-anchor="middle">average</text>')
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+def headline(profile: Profile) -> str:
+    risky = [b for b in profile.blocks if b.verdict(profile.baseline, MIN_COMMITS) == "riskier than usual"]
+    if not profile.total:
+        return "Not enough history to say anything yet."
+    if not risky:
+        return ("No time of day stands out clearly. Hours differ a little, but not more than chance would explain "
+                "with this much data.")
+    worst = max(risky, key=lambda b: b.rate)
+    ratio = worst.rate / profile.baseline if profile.baseline else 0
+    return (f"Code written <b>{html.escape(worst.label)}</b> later needed a fix {ratio:.1f}x as often as this "
+            f"repo's average ({pct(worst.rate)} vs {pct(profile.baseline)}).")
+
+
+def block_rows(profile: Profile) -> str:
+    rows = []
+    for b in profile.blocks:
+        lo, hi = b.interval()
+        v = b.verdict(profile.baseline, MIN_COMMITS)
+        color, icon = VERDICT_STYLE[v]
+        rows.append(
+            f"<tr><td>{html.escape(b.label)}</td><td class=n>{b.commits}</td><td class=n>{b.needed_fix}</td>"
+            f"<td class=n>{pct(b.rate) if b.commits else '-'}</td>"
+            f"<td class=n>{pct(lo)}-{pct(hi) if b.commits else '-'}</td>"
+            f"<td><span class=chip><span style=\"color:{color}\" aria-hidden=true>{icon}</span> {v}</span></td></tr>")
+    return "".join(rows)
+
+
+def render(repo_name: str, profile: Profile, meta: dict, people: list[Profile] | None = None) -> str:
+    people_html = ""
+    if people:
+        rows = []
+        for p in people:
+            late = p.blocks[0]
+            rows.append(f"<tr><td>{html.escape(p.who)}</td><td class=n>{p.total}</td><td class=n>{pct(p.baseline)}</td>"
+                        f"<td class=n>{late.commits}</td><td class=n>{pct(late.rate) if late.commits else '-'}</td></tr>")
+        people_html = (
+            "<h2>Per person (top committers)</h2><p class=sub>Each person compared with their own average, "
+            "because people keep different hours.</p><table><thead><tr><th>Author</th><th class=n>Commits</th>"
+            "<th class=n>Share needed a fix</th><th class=n>Midnight-4 AM commits</th><th class=n>Midnight-4 AM rate</th>"
+            "</tr></thead><tbody>" + "".join(rows) + "</tbody></table>")
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Circadian report: {html.escape(repo_name)}</title>
+<style>
+:root{{--surface:#ffffff;--text-primary:#191919;--text-secondary:#666666;--grid:#e6e6e6;}}
+@media (prefers-color-scheme: dark){{:root{{--surface:#191919;--text-primary:#efefef;--text-secondary:#9c9c9c;--grid:#333;}}}}
+body{{margin:0;background:var(--surface);color:var(--text-primary);font:16px/1.5 -apple-system,system-ui,Segoe UI,sans-serif}}
+main{{max-width:900px;margin:0 auto;padding:40px 24px 80px}}
+h1{{font-size:30px;margin:0 0 4px}} h2{{font-size:20px;margin:40px 0 4px}}
+.sub{{color:var(--text-secondary);margin:0 0 16px}}
+.lead{{font-size:21px;margin:24px 0}}
+.grid{{display:grid;grid-template-columns:minmax(280px,460px) 1fr;gap:32px;align-items:center}}
+@media (max-width:760px){{.grid{{grid-template-columns:1fr}}}}
+.clock{{width:100%;height:auto}} .clock .wedge:hover{{opacity:.75}}
+.hl{{font-size:13px;fill:var(--text-secondary)}} .cbig{{font-size:26px;font-weight:600;fill:var(--text-primary)}}
+.csmall{{font-size:12px;fill:var(--text-secondary)}}
+.key{{font-size:14px;color:var(--text-secondary)}} .key div{{margin:8px 0;display:flex;gap:8px;align-items:center}}
+.sw{{width:28px;height:12px;border-radius:3px;display:inline-block}}
+table{{border-collapse:collapse;width:100%;font-size:15px}} th,td{{padding:8px 10px;border-bottom:1px solid var(--grid);text-align:left}}
+th{{color:var(--text-secondary);font-weight:500}} .n{{text-align:right;font-variant-numeric:tabular-nums}}
+.chip{{white-space:nowrap}}
+.caveat{{border-left:3px solid var(--grid);padding:4px 16px;color:var(--text-secondary);font-size:14px}}
+</style></head><body><main>
+<h1>Circadian: when does <code>{html.escape(repo_name)}</code> write its bugs?</h1>
+<p class=sub>{meta['analysed']} commits read, {meta['fixes']} fix commits traced back with <code>git blame</code>. Generated {datetime.now().strftime('%b %d, %Y %H:%M')}.</p>
+<p class=lead>{headline(profile)}</p>
+<div class=grid>
+{clock_svg(profile)}
+<div class=key>
+<div><b style="color:var(--text-primary)">How to read the clock</b></div>
+<div>Each wedge is one hour of the day, on the author's own clock. Longer and darker = a bigger share of that hour's commits later needed a fix.</div>
+<div><span class=sw style="background:linear-gradient(90deg,{RAMP[0]},{RAMP[-1]})"></span> share that later needed a fix (low to high)</div>
+<div><svg width=28 height=12><line x1=0 y1=6 x2=28 y2=6 stroke="currentColor" stroke-width=1.5 stroke-dasharray="4 4"/></svg> repo average ({pct(profile.baseline)})</div>
+<div><svg width=28 height=12><rect width=28 height=12 rx=3 fill="url(#hatch)" stroke="currentColor" stroke-width=.5/></svg> fewer than {MIN_COMMITS} commits: too little data to read</div>
+<div>Hover a wedge for exact numbers.</div>
+</div></div>
+<h2>Four-hour blocks</h2>
+<p class=sub>"Riskier" or "safer" only when the 95% range does not include the repo average.</p>
+<table><thead><tr><th>Time of day</th><th class=n>Commits</th><th class=n>Later needed a fix</th><th class=n>Share</th><th class=n>95% range</th><th>Verdict</th></tr></thead>
+<tbody>{block_rows(profile)}</tbody></table>
+{people_html}
+<h2>What this does and doesn't mean</h2>
+<div class=caveat>
+<p>A commit "later needed a fix" when a newer commit whose message looks like a bug fix changed lines it wrote (the SZZ method, Sliwerski, Zimmermann &amp; Zeller, 2005). That is a guess: some "fixes" aren't bugs, and some bugs are never fixed or never called a fix.</p>
+<p>This shows a pattern, not a cause. Late-night commits may differ in other ways (rushed deadlines, different people, bigger changes).</p>
+<p>The idea comes from Eyolfson, Tan &amp; Lam, "Do Time of Day and Developer Experience Affect Commit Bugginess?" (MSR 2011), which found midnight-4 AM commits buggier in the projects they studied. Your repo may differ, and that is what this tool checks.</p>
+<p>The newest {meta['settle_days']} days of commits ({profile.excluded_recent} commits) are left out: bugs in them may not be found yet.</p>
+</div>
+</main></body></html>"""
