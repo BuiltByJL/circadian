@@ -135,6 +135,18 @@ class Check(unittest.TestCase):
         risky, _ = check_message(cache, None, 2)
         self.assertFalse(risky)
 
+    def test_headline_mentions_safer_block(self):
+        from circadian.report import headline
+        from circadian.stats import Bucket, Profile, BLOCK_NAMES, BLOCKS
+        hours = [Bucket(f"{h:02d}:00", 0, 0) for h in range(24)]
+        hours[5] = Bucket("05:00", 400, 4)
+        hours[10] = Bucket("10:00", 2000, 200)
+        hours[14] = Bucket("14:00", 2000, 200)
+        blocks = [Bucket(BLOCK_NAMES[(a, z)], sum(h.commits for h in hours[a:z]),
+                         sum(h.needed_fix for h in hours[a:z])) for a, z in BLOCKS]
+        p = Profile("everyone", 4400, 404, hours, blocks, 0)
+        self.assertIn("safer", headline(p))
+
     def test_render_handles_empty_profile(self):
         p = build_profile([], {})
         html = render("empty", p, {"analysed": 0, "fixes": 0, "settle_days": 30})

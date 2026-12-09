@@ -94,6 +94,12 @@ def headline(profile: Profile) -> str:
     if not profile.total:
         return "Not enough history to say anything yet."
     if not risky:
+        safer = [b for b in profile.blocks if b.verdict(profile.baseline, MIN_COMMITS) == "safer than usual"]
+        if safer:
+            best = min(safer, key=lambda b: b.rate)
+            return (f"No time of day is clearly riskier than average. One block is clearly <i>safer</i>: code written "
+                    f"<b>{html.escape(best.label)}</b> later needed a fix {pct(best.rate)} of the time, vs "
+                    f"{pct(profile.baseline)} on average.")
         return ("No time of day stands out clearly. Hours differ a little, but not more than chance would explain "
                 "with this much data.")
     worst = max(risky, key=lambda b: b.rate)
@@ -123,7 +129,8 @@ def render(repo_name: str, profile: Profile, meta: dict, people: list[Profile] |
         for p in people:
             late = p.blocks[0]
             rows.append(f"<tr><td>{html.escape(p.who)}</td><td class=n>{p.total}</td><td class=n>{pct(p.baseline)}</td>"
-                        f"<td class=n>{late.commits}</td><td class=n>{pct(late.rate) if late.commits else '-'}</td></tr>")
+                        f"<td class=n>{late.commits}</td><td class=n>"
+                        f"{pct(late.rate) if late.commits >= MIN_COMMITS else 'too little data'}</td></tr>")
         people_html = (
             "<h2>Per person (top committers)</h2><p class=sub>Each person compared with their own average, "
             "because people keep different hours.</p><table><thead><tr><th>Author</th><th class=n>Commits</th>"
@@ -173,6 +180,7 @@ th{{color:var(--text-secondary);font-weight:500}} .n{{text-align:right;font-vari
 <h2>What this does and doesn't mean</h2>
 <div class=caveat>
 <p>A commit "later needed a fix" when a newer commit whose message looks like a bug fix changed lines it wrote (the SZZ method, Sliwerski, Zimmermann &amp; Zeller, 2005). That is a guess: some "fixes" aren't bugs, and some bugs are never fixed or never called a fix.</p>
+<p>Six blocks are tested at once, so even with no real effect, about 1 time in 4 one block will look "riskier" or "safer" by chance. Treat a single flagged block as a lead to check, not a finding.</p>
 <p>This shows a pattern, not a cause. Late-night commits may differ in other ways (rushed deadlines, different people, bigger changes).</p>
 <p>The idea comes from Eyolfson, Tan &amp; Lam, "Do Time of Day and Developer Experience Affect Commit Bugginess?" (MSR 2011), which found midnight-4 AM commits buggier in the projects they studied. Your repo may differ, and that is what this tool checks.</p>
 <p>The newest {meta['settle_days']} days of commits ({profile.excluded_recent} commits) are left out: bugs in them may not be found yet.</p>

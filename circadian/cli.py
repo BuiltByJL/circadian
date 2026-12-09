@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import os
 import sys
@@ -50,7 +51,8 @@ def cmd_report(a: argparse.Namespace) -> int:
     meta = {"analysed": len(commits), "fixes": len(res.fix_commits), "settle_days": a.settle_days}
     name = a.name or Path(repo).name
     out = Path(a.output or f"circadian-{name}.html")
-    out.write_text(render(name, everyone, meta, people if a.people else None), encoding="utf-8")
+    shown = [dataclasses.replace(p, who=f"Author {i + 1}") for i, p in enumerate(people)] if a.anon else people
+    out.write_text(render(name, everyone, meta, shown if a.people else None), encoding="utf-8")
     cache = {
         "version": __version__,
         "made": datetime.now().isoformat(timespec="seconds"),
@@ -166,6 +168,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--max-fixes", type=int, default=400, help="newest N fix commits to trace (default 400)")
     r.add_argument("--settle-days", type=int, default=30, help="ignore commits newer than this (default 30)")
     r.add_argument("--people", type=int, default=5, help="top N committers to profile (0 = none)")
+    r.add_argument("--anon", action="store_true", help="show authors as Author 1, 2... in the report")
     r.add_argument("--json", help="also write the numbers to this JSON file")
     r.add_argument("--no-cache", action="store_true", help="don't save the profile inside .git/")
     r.set_defaults(fn=cmd_report)
