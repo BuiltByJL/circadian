@@ -35,6 +35,7 @@ class Bucket:
     label: str
     commits: int
     needed_fix: int
+    expected: float = 0.0  # fixes we'd expect from commit size alone (0 = not computed)
 
     @property
     def rate(self) -> float:
@@ -55,7 +56,13 @@ class Bucket:
 
     def to_dict(self, baseline: float) -> dict:
         lo, hi = self.interval()
-        return {**asdict(self), "rate": self.rate, "low": lo, "high": hi, "verdict": self.verdict(baseline)}
+        return {**asdict(self), "rate": self.rate, "low": lo, "high": hi, "verdict": self.verdict(baseline),
+                "size_ratio": self.size_ratio}
+
+    @property
+    def size_ratio(self) -> float | None:
+        """Observed fixes / fixes expected from commit size alone. >1 = worse than its commit sizes explain."""
+        return self.needed_fix / self.expected if self.expected > 0 else None
 
 
 @dataclass
@@ -89,8 +96,27 @@ class Profile:
         }
 
 
+def size_band_rates(commits: list[Commit], induced: dict[str, list[str]], sizes: dict[str, int]):
+    """Split commits into 3 equal-count size bands; return (band edges, fix rate per band)."""
+    vals = sorted(sizes.get(c.sha, 0) for c in commits)
+    if len(vals) < 30:
+        return None
+    edges = (vals[len(vals) // 3], vals[2 * len(vals) // 3])
+    counts, bad = [0, 0, 0], [0, 0, 0]
+    for c in commits:
+        b = band(sizes.get(c.sha, 0), edges)
+        counts[b] += 1
+        bad[b] += c.sha in induced
+    return edges, [bad[i] / counts[i] if counts[i] else 0.0 for i in range(3)]
+
+
+def band(size: int, edges: tuple[int, int]) -> int:
+    return 0 if size <= edges[0] else (1 if size <= edges[1] else 2)
+
+
 def build_profile(commits: list[Commit], induced: dict[str, list[str]], who: str = "everyone",
-                  email: str | None = None, settle_days: int = 30, now: datetime | None = None) -> Profile:
+                  email: str | None = None, settle_days: int = 30, now: datetime | None = None,
+                  sizes: dict[str, int] | None = None) -> Profile:
     """Count commits and fix-inducing commits per hour.
 
     Commits newer than `settle_days` are left out: nobody has had time to find their bugs yet.
@@ -99,20 +125,26 @@ def build_profile(commits: list[Commit], induced: dict[str, list[str]], who: str
     cutoff = now - timedelta(days=settle_days)
     hours = [Bucket(f"{h:02d}:00", 0, 0) for h in range(24)]
     excluded = 0
+    kept = []
     for c in commits:
         if email and c.email != email:
             continue
         if c.when > cutoff:
             excluded += 1
             continue
+        kept.append(c)
+    bands = size_band_rates(kept, induced, sizes) if sizes else None
+    for c in kept:
         b = hours[c.hour]
         b.commits += 1
         if c.sha in induced:
             b.needed_fix += 1
+        if bands:
+            b.expected += bands[1][band(sizes.get(c.sha, 0), bands[0])]
     blocks = []
     for a, z in BLOCKS:
         blocks.append(Bucket(BLOCK_NAMES[(a, z)], sum(h.commits for h in hours[a:z]),
-                             sum(h.needed_fix for h in hours[a:z])))
+                             sum(h.needed_fix for h in hours[a:z]), sum(h.expected for h in hours[a:z])))
     total = sum(h.commits for h in hours)
     bad = sum(h.needed_fix for h in hours)
     return Profile(who=who, total=total, needed_fix=bad, hours=hours, blocks=blocks, excluded_recent=excluded)

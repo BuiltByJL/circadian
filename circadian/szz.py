@@ -24,7 +24,12 @@ FIX_PATTERN = re.compile(
     re.IGNORECASE,
 )
 # Commits that say "fix" but are not about wrong behaviour.
-NOT_A_BUG = re.compile(r"\b(typo|spelling|whitespace|lint|format(ting)?|style|readme|docs?)\b", re.IGNORECASE)
+NOT_A_BUG = re.compile(
+    r"\b(typos?|spelling|whitespace|lint(ing)?|format(ting)?|style|readme|docs?|pre-commit|auto-?fix(es)?|"
+    r"bump|dependabot|changelog)\b|\[pre-commit\.ci\]",
+    re.IGNORECASE,
+)
+BOT = re.compile(r"\[bot\]|pre-commit-ci|dependabot|renovate", re.IGNORECASE)
 
 # Files whose changes we do not trace: docs, lock files, generated data.
 SKIP_PATH = re.compile(
@@ -37,18 +42,25 @@ HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@")
 
 def is_fix(commit: Commit) -> bool:
     msg = commit.subject
+    if BOT.search(commit.author) or BOT.search(commit.email):
+        return False  # robots fixing formatting are not bug fixes
     return bool(FIX_PATTERN.search(msg)) and not NOT_A_BUG.search(msg)
 
 
 def changed_old_lines(repo: str, parent: str, sha: str) -> dict[str, list[tuple[int, int]]]:
     """For each file, the line ranges (start, count) in the parent that the commit removed or changed."""
-    out = git(repo, "diff", "--no-color", "--no-renames", "-U0", "-w", parent, sha)
+    # -M: a renamed file shows only its real edits, not "every line deleted".
+    out = git(repo, "diff", "--no-color", "-M", "-U0", "-w", parent, sha)
     ranges: dict[str, list[tuple[int, int]]] = {}
     path = None
     for line in out.splitlines():
         if line.startswith("--- "):
             p = line[4:]
             path = p[2:] if p.startswith("a/") else None  # /dev/null means a new file
+            continue
+        if line.startswith("+++ "):
+            if line[4:] == "/dev/null":
+                path = None  # whole file deleted: removing code is not evidence each line was buggy
             continue
         if path is None or SKIP_PATH.search(path):
             continue
@@ -84,6 +96,22 @@ def blame_origins(repo: str, parent: str, path: str, spans: list[tuple[int, int]
         if len(head) == 40 and all(c in "0123456789abcdef" for c in head):
             origins.add(head)
     return origins
+
+
+def commit_sizes(repo: str) -> dict[str, int]:
+    """Lines added + deleted per non-merge commit, ignoring docs, lock and data files. One git call."""
+    out = git(repo, "log", "--no-merges", "--numstat", "--format=@%H")
+    sizes: dict[str, int] = {}
+    sha = None
+    for line in out.splitlines():
+        if line.startswith("@"):
+            sha = line[1:].strip()
+            sizes[sha] = 0
+            continue
+        parts = line.split("\t")
+        if sha and len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit() and not SKIP_PATH.search(parts[2]):
+            sizes[sha] += int(parts[0]) + int(parts[1])
+    return sizes
 
 
 @dataclass

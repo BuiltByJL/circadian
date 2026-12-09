@@ -89,6 +89,17 @@ def clock_svg(profile: Profile, size: int = 460) -> str:
     return "".join(parts)
 
 
+def size_note(b) -> str:
+    r = b.size_ratio
+    if r is None or not b.commits:
+        return ""
+    exp = b.expected / b.commits
+    if 0.85 <= r <= 1.15:
+        return (f" But commit size alone predicts about {pct(exp)} for these commits, so their size, "
+                "not the hour, may explain most of it.")
+    return f" Commit size alone predicts {pct(exp)} for these commits, so size does not explain the difference."
+
+
 def headline(profile: Profile) -> str:
     risky = [b for b in profile.blocks if b.verdict(profile.baseline, MIN_COMMITS) == "riskier than usual"]
     if not profile.total:
@@ -99,13 +110,13 @@ def headline(profile: Profile) -> str:
             best = min(safer, key=lambda b: b.rate)
             return (f"No time of day is clearly riskier than average. One block is clearly <i>safer</i>: code written "
                     f"<b>{html.escape(best.label)}</b> later needed a fix {pct(best.rate)} of the time, vs "
-                    f"{pct(profile.baseline)} on average.")
+                    f"{pct(profile.baseline)} on average." + size_note(best))
         return ("No time of day stands out clearly. Hours differ a little, but not more than chance would explain "
                 "with this much data.")
     worst = max(risky, key=lambda b: b.rate)
     ratio = worst.rate / profile.baseline if profile.baseline else 0
     return (f"Code written <b>{html.escape(worst.label)}</b> later needed a fix {ratio:.1f}x as often as this "
-            f"repo's average ({pct(worst.rate)} vs {pct(profile.baseline)}).")
+            f"repo's average ({pct(worst.rate)} vs {pct(profile.baseline)})." + size_note(worst))
 
 
 def block_rows(profile: Profile) -> str:
@@ -117,12 +128,28 @@ def block_rows(profile: Profile) -> str:
         rows.append(
             f"<tr><td>{html.escape(b.label)}</td><td class=n>{b.commits}</td><td class=n>{b.needed_fix}</td>"
             f"<td class=n>{pct(b.rate) if b.commits else '-'}</td>"
-            f"<td class=n>{pct(lo)}-{pct(hi) if b.commits else '-'}</td>"
+            f"<td class=n>{f'{pct(lo)}-{pct(hi)}' if b.commits else '-'}</td>"
+            f"<td class=n>{pct(b.expected / b.commits) if b.commits and b.expected else '-'}</td>"
             f"<td><span class=chip><span style=\"color:{color}\" aria-hidden=true>{icon}</span> {v}</span></td></tr>")
     return "".join(rows)
 
 
-def render(repo_name: str, profile: Profile, meta: dict, people: list[Profile] | None = None) -> str:
+def examples_html(examples: list[dict] | None) -> str:
+    if not examples:
+        return ""
+    items = []
+    for e in examples:
+        items.append(
+            f"<li><code>{e['sha'][:8]}</code> written at <b>{e['time']}</b> on the author's clock: "
+            f"\u201c{html.escape(e['subject'])}\u201d<br><span class=sub>fixed {e['days']} days later by "
+            f"<code>{e['fix_sha'][:8]}</code> \u201c{html.escape(e['fix_subject'])}\u201d</span></li>")
+    return (f"<h2>Receipts: real commits from {html.escape(examples[0]['block'])}</h2>"
+            "<p class=sub>Commits from this block that a later fix changed. Check any of them with "
+            "<code>git show &lt;id&gt;</code>.</p><ul class=ex>" + "".join(items) + "</ul>")
+
+
+def render(repo_name: str, profile: Profile, meta: dict, people: list[Profile] | None = None,
+           examples: list[dict] | None = None) -> str:
     people_html = ""
     if people:
         rows = []
@@ -156,7 +183,7 @@ h1{{font-size:30px;margin:0 0 4px}} h2{{font-size:20px;margin:40px 0 4px}}
 .sw{{width:28px;height:12px;border-radius:3px;display:inline-block}}
 table{{border-collapse:collapse;width:100%;font-size:15px}} th,td{{padding:8px 10px;border-bottom:1px solid var(--grid);text-align:left}}
 th{{color:var(--text-secondary);font-weight:500}} .n{{text-align:right;font-variant-numeric:tabular-nums}}
-.chip{{white-space:nowrap}}
+.chip{{white-space:nowrap}} .ex li{{margin:10px 0}} .ex .sub{{font-size:14px}}
 .caveat{{border-left:3px solid var(--grid);padding:4px 16px;color:var(--text-secondary);font-size:14px}}
 </style></head><body><main>
 <h1>Circadian: when does <code>{html.escape(repo_name)}</code> write its bugs?</h1>
@@ -173,9 +200,10 @@ th{{color:var(--text-secondary);font-weight:500}} .n{{text-align:right;font-vari
 <div>Hover a wedge for exact numbers.</div>
 </div></div>
 <h2>Four-hour blocks</h2>
-<p class=sub>"Riskier" or "safer" only when the 95% range does not include the repo average.</p>
-<table><thead><tr><th>Time of day</th><th class=n>Commits</th><th class=n>Later needed a fix</th><th class=n>Share</th><th class=n>95% range</th><th>Verdict</th></tr></thead>
+<p class=sub>"Riskier" or "safer" only when the 95% range does not include the repo average. "Size alone predicts" is the share we'd expect if only commit size mattered (bigger commits touch more lines, so fixes land on them more often). When it matches the share, size explains the difference, not the hour.</p>
+<table><thead><tr><th>Time of day</th><th class=n>Commits</th><th class=n>Later needed a fix</th><th class=n>Share</th><th class=n>95% range</th><th class=n>Size alone predicts</th><th>Verdict</th></tr></thead>
 <tbody>{block_rows(profile)}</tbody></table>
+{examples_html(examples)}
 {people_html}
 <h2>What this does and doesn't mean</h2>
 <div class=caveat>

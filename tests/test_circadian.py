@@ -29,6 +29,28 @@ class FixDetection(unittest.TestCase):
         self.assertFalse(is_fix(c("Add login page")))
         self.assertFalse(is_fix(c("Fix typo in README")))
         self.assertFalse(is_fix(c("prefix all routes with /api")))  # 'prefix' is not 'fix'
+        self.assertFalse(is_fix(c("[pre-commit.ci] auto fixes from pre-commit.com hooks")))
+        bot = Commit("a" * 40, ("b" * 40,), "dependabot[bot]", "x@y", datetime(2024, 1, 1, tzinfo=timezone.utc), "fix: bump")
+        self.assertFalse(is_fix(bot))
+
+
+class SizeAdjustment(unittest.TestCase):
+    def test_size_explains_a_fake_night_effect(self):
+        """Night commits are all big; big commits need fixes more. Size should predict the night rate."""
+        from circadian.stats import build_profile
+        commits, induced, sizes = [], {}, {}
+        for i in range(300):
+            night = i % 3 == 0
+            sha = f"{i:040x}"
+            when = datetime(2024, 1, 1 + i % 28, 2 if night else 14, tzinfo=timezone.utc)
+            commits.append(Commit(sha, ("0" * 40,), "x", "x@y", when, "change"))
+            sizes[sha] = 500 if night else (5 if i % 3 == 1 else 50)
+            if (night and i % 2 == 0) or (not night and i % 10 == 0):
+                induced[sha] = ["f"]
+        p = build_profile(commits, induced, settle_days=0, now=FAR_FUTURE, sizes=sizes)
+        night = p.blocks[0]
+        self.assertAlmostEqual(night.size_ratio, 1.0, places=6)
+        self.assertGreater(night.rate, p.baseline)
 
 
 class Wilson(unittest.TestCase):
@@ -84,6 +106,16 @@ class TraceOnRealGit(unittest.TestCase):
         self.assertEqual(p.total, 0)
         self.assertEqual(p.excluded_recent, 4)
 
+    def test_examples_point_at_the_2am_commit(self):
+        from circadian.cli import pick_examples
+        commits = read_commits(str(self.repo))
+        res = trace(str(self.repo), commits)
+        p = build_profile(commits, res.induced, settle_days=0, now=FAR_FUTURE)
+        ex = pick_examples(commits, res.induced, p)
+        self.assertEqual([e["sha"] for e in ex], [self.bad])
+        self.assertEqual(ex[0]["fix_sha"], self.fix)
+        self.assertEqual(ex[0]["days"], 2)
+
     def test_report_command_writes_html_and_cache(self):
         out = Path(self.tmp.name) / "r.html"
         rc = main(["report", str(self.repo), "-o", str(out), "--settle-days", "0"])
@@ -102,6 +134,24 @@ class TraceOnRealGit(unittest.TestCase):
     def test_install_hook_fresh(self):
         self.assertEqual(main(["install-hook", str(self.repo)]), 0)
         self.assertIn("circadian check", (self.repo / ".git" / "hooks" / "pre-commit").read_text())
+
+
+class RenamesAndDeletes(unittest.TestCase):
+    """A fix that only renames or deletes a file must not blame every old line."""
+
+    def test_rename_and_delete_do_not_blame(self):
+        from tests.helpers import run
+        with tempfile.TemporaryDirectory() as t:
+            r = Path(t) / "r"
+            init(r)
+            body = "".join(f"x{i} = {i}\n" for i in range(30))
+            start = commit(r, {"old.py": body, "gone.py": body}, "start", "2024-01-01T10:00:00-05:00")
+            run(r, "mv", "old.py", "new.py")
+            run(r, "rm", "-q", "gone.py")
+            run(r, "-c", "user.email=dev@example.com", "commit", "-q", "-m", "Fix import path",
+                when="2024-01-02T10:00:00-05:00")
+            res = trace(str(r), read_commits(str(r)))
+            self.assertNotIn(start, res.induced)
 
 
 def fake_cache(late_commits: int, late_bad: int, other_commits: int, other_bad: int) -> dict:
