@@ -89,15 +89,21 @@ def clock_svg(profile: Profile, size: int = 460) -> str:
     return "".join(parts)
 
 
-def size_note(b) -> str:
-    r = b.size_ratio
-    if r is None or not b.commits:
+def size_note(b, baseline: float) -> str:
+    """How much of this block's difference from average would commit size alone predict?"""
+    if not b.expected or not b.commits:
         return ""
     exp = b.expected / b.commits
-    if 0.85 <= r <= 1.15:
-        return (f" But commit size alone predicts about {pct(exp)} for these commits, so their size, "
-                "not the hour, may explain most of it.")
-    return f" Commit size alone predicts {pct(exp)} for these commits, so size does not explain the difference."
+    gap = b.rate - baseline
+    if abs(gap) < 1e-9:
+        return ""
+    share = (exp - baseline) / gap
+    if share >= 0.7:
+        return (f" But commit size alone predicts {pct(exp)} for these commits, so their size, "
+                "not the hour, may explain most of the difference.")
+    if share <= 0.3:
+        return f" Commit size alone predicts {pct(exp)} for these commits, so size does not explain the difference."
+    return f" Commit size alone predicts {pct(exp)}, so size explains about {share:.0%} of the difference."
 
 
 def headline(profile: Profile) -> str:
@@ -110,13 +116,13 @@ def headline(profile: Profile) -> str:
             best = min(safer, key=lambda b: b.rate)
             return (f"No time of day is clearly riskier than average. One block is clearly <i>safer</i>: code written "
                     f"<b>{html.escape(best.label)}</b> later needed a fix {pct(best.rate)} of the time, vs "
-                    f"{pct(profile.baseline)} on average." + size_note(best))
+                    f"{pct(profile.baseline)} on average." + size_note(best, profile.baseline))
         return ("No time of day stands out clearly. Hours differ a little, but not more than chance would explain "
                 "with this much data.")
     worst = max(risky, key=lambda b: b.rate)
     ratio = worst.rate / profile.baseline if profile.baseline else 0
     return (f"Code written <b>{html.escape(worst.label)}</b> later needed a fix {ratio:.1f}x as often as this "
-            f"repo's average ({pct(worst.rate)} vs {pct(profile.baseline)})." + size_note(worst))
+            f"repo's average ({pct(worst.rate)} vs {pct(profile.baseline)})." + size_note(worst, profile.baseline))
 
 
 def block_rows(profile: Profile) -> str:
@@ -187,7 +193,7 @@ th{{color:var(--text-secondary);font-weight:500}} .n{{text-align:right;font-vari
 .caveat{{border-left:3px solid var(--grid);padding:4px 16px;color:var(--text-secondary);font-size:14px}}
 </style></head><body><main>
 <h1>Circadian: when does <code>{html.escape(repo_name)}</code> write its bugs?</h1>
-<p class=sub>{meta['analysed']} commits read, {meta['fixes']} fix commits traced back with <code>git blame</code>. Generated {datetime.now().strftime('%b %d, %Y %H:%M')}.</p>
+<p class=sub>{meta['analysed']} commits read, {meta['fixes']} of {meta.get('total_fixes', meta['fixes'])} fix commits traced back with <code>git blame</code>{meta.get('window_note', '')}{meta.get('fail_note', '')}. Generated {datetime.now().strftime('%b %d, %Y %H:%M')}.</p>
 <p class=lead>{headline(profile)}</p>
 <div class=grid>
 {clock_svg(profile)}

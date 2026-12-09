@@ -38,12 +38,18 @@ def cmd_report(a: argparse.Namespace) -> int:
         print(f"Not a git repository: {repo}", file=sys.stderr)
         return 2
     print(f"Reading history of {repo} ...", file=sys.stderr)
-    commits = read_commits(repo, since=a.since)
+    try:
+        commits = read_commits(repo, since=a.since)
+    except GitError:
+        commits = []  # e.g. a repo with no commits yet
     if not commits:
         print("No commits found.", file=sys.stderr)
         return 1
     res = trace(repo, commits, max_fixes=a.max_fixes, progress=_progress)
     sizes = commit_sizes(repo)
+    all_commits = commits
+    if res.window_start is not None:
+        commits = [c for c in commits if c.when >= res.window_start]
     everyone = build_profile(commits, res.induced, settle_days=a.settle_days, sizes=sizes)
     top = Counter(c.email for c in commits).most_common(a.people)
     people = []
@@ -51,11 +57,17 @@ def cmd_report(a: argparse.Namespace) -> int:
         p = build_profile(commits, res.induced, who=email, email=email, settle_days=a.settle_days)
         if p.total >= MIN_COMMITS:
             people.append(p)
-    meta = {"analysed": len(commits), "fixes": len(res.fix_commits), "settle_days": a.settle_days}
+    meta = {"analysed": len(all_commits), "fixes": len(res.fix_commits), "total_fixes": res.total_fixes,
+            "settle_days": a.settle_days, "blame_failures": res.blame_failures}
+    if res.window_start is not None:
+        meta["window_note"] = (f" (only the newest fixes, so stats cover commits since "
+                               f"{res.window_start.strftime('%b %Y')}: {len(commits)} commits)")
+    if res.blame_failures:
+        meta["fail_note"] = f"; {res.blame_failures} files could not be blamed and were skipped"
     name = a.name or Path(repo).name
     out = Path(a.output or f"circadian-{name}.html")
     shown = [dataclasses.replace(p, who=f"Author {i + 1}") for i, p in enumerate(people)] if a.anon else people
-    examples = pick_examples(commits, res.induced, everyone)
+    examples = pick_examples(all_commits, res.induced, everyone)
     out.write_text(render(name, everyone, meta, shown if a.people else None, examples), encoding="utf-8")
     cache = {
         "version": __version__,
@@ -68,7 +80,8 @@ def cmd_report(a: argparse.Namespace) -> int:
     if not a.no_cache:
         (_git_dir(repo) / CACHE).write_text(json.dumps(cache, indent=1), encoding="utf-8")
     if a.json:
-        Path(a.json).write_text(json.dumps(cache, indent=1), encoding="utf-8")
+        public = dict(cache, people={s.who: p.to_dict() for s, p in zip(shown, people)}) if a.anon else cache
+        Path(a.json).write_text(json.dumps(public, indent=1), encoding="utf-8")
     print(f"Report written: {out.resolve()}", file=sys.stderr)
     print(f"{len(commits)} commits, {len(res.fix_commits)} fix commits traced, "
           f"{everyone.needed_fix} of {everyone.total} settled commits later needed a fix ({pct(everyone.baseline)}).")
@@ -92,7 +105,7 @@ def pick_examples(commits, induced, profile: Profile, n: int = 3) -> list[dict]:
         if fix is None:
             continue
         days = (fix.when - c.when).days
-        out.append({"block": target.label, "sha": c.sha, "time": c.when.strftime("%-I:%M %p"), "subject": c.subject[:90],
+        out.append({"block": target.label, "sha": c.sha, "time": f"{c.hour % 12 or 12}:{c.when.minute:02d} {'AM' if c.hour < 12 else 'PM'}", "subject": c.subject[:90],
                     "fix_sha": fix.sha, "fix_subject": fix.subject[:90], "days": max(days, 0)})
     strong = re.compile(r"\b(bug|crash|error|exception|regression|broken|wrong|incorrect|fail)", re.IGNORECASE)
     # clearest receipts: the fix names a real failure and came within 1-90 days
@@ -133,6 +146,15 @@ def check_message(cache: dict, email: str | None, hour: int) -> tuple[bool, str]
 
 
 def cmd_check(a: argparse.Namespace) -> int:
+    try:
+        return _check(a)
+    except Exception as e:  # a broken cache or bad setting must never block a commit
+        if a.verbose:
+            print(f"circadian: check skipped ({e})", file=sys.stderr)
+        return 0
+
+
+def _check(a: argparse.Namespace) -> int:
     repo = os.path.abspath(a.repo)
     try:
         path = _git_dir(repo) / CACHE
@@ -160,22 +182,24 @@ def cmd_check(a: argparse.Namespace) -> int:
 
 HOOK = """#!/bin/sh
 # circadian pre-commit nudge (installed by `circadian install-hook`)
-PYTHONPATH="{pkg}${{PYTHONPATH:+:$PYTHONPATH}}" "{py}" -m circadian check . {strict}|| exit 1
+PYTHONPATH="{pkg}${{PYTHONPATH:+:$PYTHONPATH}}" "{py}" -m circadian check . {tail}
 exit 0
 """
 
 
 def cmd_install_hook(a: argparse.Namespace) -> int:
     repo = os.path.abspath(a.repo)
-    hooks = _git_dir(repo) / "hooks"
-    hooks.mkdir(exist_ok=True)
+    hooks = Path(git(repo, "rev-parse", "--git-path", "hooks").strip())  # respects worktrees and core.hooksPath
+    if not hooks.is_absolute():
+        hooks = Path(repo) / hooks
+    hooks.mkdir(parents=True, exist_ok=True)
     target = hooks / "pre-commit"
     if target.exists() and not a.force:
         print(f"A pre-commit hook already exists at {target}. Not touching it. "
               "Add this line to it instead:\n  python3 -m circadian check .", file=sys.stderr)
         return 1
     pkg = str(Path(__file__).resolve().parent.parent)
-    target.write_text(HOOK.format(pkg=pkg, py=sys.executable, strict="--strict " if a.strict else ""), encoding="utf-8")
+    target.write_text(HOOK.format(pkg=pkg, py=sys.executable, tail="--strict || exit 1" if a.strict else "|| true"), encoding="utf-8")
     target.chmod(0o755)
     print(f"Installed: {target}", file=sys.stderr)
     return 0

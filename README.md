@@ -37,17 +37,19 @@ Open the HTML file in a browser. Hover over a wedge to see the exact numbers.
 
 | Command | What it does |
 |---|---|
-| `report [repo] [-o out.html] [--since 2020-01-01] [--max-fixes 400] [--settle-days 30] [--people 5] [--json out.json]` | Analyse a repo and write the HTML report. Also caches the profile in `.git/`. |
+| `report [repo] [-o out.html] [--since 2020-01-01] [--max-fixes 400] [--settle-days 30] [--people 5] [--anon] [--json out.json]` | Analyse a repo and write the HTML report. Also caches the profile in `.git/`. |
 | `check [repo] [--hour H] [--strict] [-v]` | Warn if now (or hour H) is a risky hour. Used by the hook. |
 | `install-hook [repo] [--strict] [--force]` | Add the pre-commit nudge. Never overwrites an existing hook unless you pass `--force`. |
 
 ## Limits (read these)
 
 - **A pattern, not a cause.** Late-night commits may differ in other ways too: deadline rushes, different people, bigger changes.
-- **SZZ is a heuristic.** Some "fix" commits aren't bug fixes, some bugs are never fixed or never called a fix, and blame can point at a commit that only moved a line. `-w` ignores whitespace-only changes.
+- **SZZ is a heuristic.** Some "fix" commits aren't bug fixes, some bugs are never fixed or never called a fix, and blame can point at a commit that only moved a line. `-w` ignores whitespace-only changes. Bot commits (pre-commit.ci, dependabot) and typo, docs and format fixes are skipped. Fixes that only rename or delete a file don't blame anything.
+- **Commit size.** Big commits touch more lines, so fixes land on them more often. The report shows what commit size alone would predict for each block, so you can see whether size explains a difference.
 - **Time zones are only as good as the author's clock.** A commit made on a server set to UTC records UTC.
 - **Rebases and squashes rewrite times.** Repos that squash every pull request show merge times, not writing times.
-- Only the newest `--max-fixes` fix commits are traced, to keep it fast. Shallow and partial clones can't be traced fully.
+- Only the newest `--max-fixes` fix commits are traced (default 400), to keep it fast. When some fixes are left out, the stats only cover commits since the oldest traced fix, so old and new commits get the same chance to be caught. Use `--max-fixes 100000` to trace everything.
+- Files git can't blame (for example, a configured `blame.ignoreRevsFile` that doesn't exist) are counted and shown in the report, never silently dropped. Shallow and partial clones can't be traced fully.
 
 ## Tests
 
@@ -55,7 +57,7 @@ Open the HTML file in a browser. Hover over a wedge to see the exact numbers.
 python3 -m unittest discover -s tests -t .
 ```
 
-The tests build small throwaway git repos with exact commit times. One test checks that a bug written at 2 AM and fixed at noon is blamed on the 2 AM commit.
+The tests build small throwaway git repos with exact commit times. They check, for example, that a bug written at 2 AM and fixed at noon is blamed on the 2 AM commit, that filenames with spaces, quotes and accents are traced, and that a broken cache never blocks a commit (29 tests).
 
 `demo/make_synthetic_repo.py` builds a **synthetic** repo with a planted late-night pattern. Use it to see the chart work. Its numbers are invented and are not findings about real developers.
 

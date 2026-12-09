@@ -66,13 +66,17 @@ def read_commits(repo: str, since: str | None = None, max_count: int | None = No
         if len(parts) != 6:
             continue
         sha, parents, author, email, iso, subject = parts
+        try:
+            when = datetime.fromisoformat(iso)
+        except ValueError:
+            continue  # git allows impossible offsets like +2500; skip those commits
         commits.append(
             Commit(
                 sha=sha,
                 parents=tuple(parents.split()),
                 author=author,
                 email=email.lower(),
-                when=datetime.fromisoformat(iso),
+                when=when,
                 subject=subject,
             )
         )

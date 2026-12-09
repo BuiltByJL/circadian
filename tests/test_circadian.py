@@ -154,6 +154,109 @@ class RenamesAndDeletes(unittest.TestCase):
             self.assertNotIn(start, res.induced)
 
 
+class ReviewFindings(unittest.TestCase):
+    """Cases found by the independent review on Dec 9, 2026."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _bug_and_fix(self, name: str, configure=None) -> tuple[Path, str]:
+        r = self.root / "r"
+        init(r)
+        if configure:
+            configure(r)
+        lines = [f"v{i} = {i}" for i in range(10)]
+        commit(r, {name: "\n".join(lines) + "\n"}, "start", "2024-01-01T10:00:00-05:00")
+        lines[5] = "v5 = 500"
+        bad = commit(r, {name: "\n".join(lines) + "\n"}, "tweak", "2024-01-02T02:00:00-05:00")
+        lines[5] = "v5 = 5"
+        commit(r, {name: "\n".join(lines) + "\n"}, "Fix wrong v5", "2024-01-03T12:00:00-05:00")
+        return r, bad
+
+    def test_odd_filenames_are_traced(self):
+        for name in ["my app.py", "caf\u00e9.py", 'q"x.py']:
+            with self.subTest(name=name):
+                r, bad = self._bug_and_fix(name)
+                self.assertIn(bad, trace(str(r), read_commits(str(r))).induced)
+                import shutil
+                shutil.rmtree(r)
+
+    def test_user_diff_settings_do_not_break_trace(self):
+        from tests.helpers import run
+        r, bad = self._bug_and_fix("app.py", lambda r: run(r, "config", "diff.noprefix", "true"))
+        res = trace(str(r), read_commits(str(r)))
+        self.assertIn(bad, res.induced)
+        self.assertEqual(res.blame_failures, 0)
+
+    def test_blame_failures_are_counted_not_hidden(self):
+        from tests.helpers import run
+        # git itself refuses to blame when this file is configured but missing; we must say so
+        r, bad = self._bug_and_fix("app.py", lambda r: run(r, "config", "blame.ignoreRevsFile", ".nope"))
+        res = trace(str(r), read_commits(str(r)))
+        self.assertGreater(res.blame_failures, 0)
+
+    def test_deleted_sql_comment_does_not_hide_later_hunks(self):
+        from circadian.szz import changed_old_lines
+        r = self.root / "s"
+        init(r)
+        lines = ["-- note"] + [f"select {i};" for i in range(1, 10)]
+        a = commit(r, {"m.sql": "\n".join(lines) + "\n"}, "start", "2024-01-01T10:00:00-05:00")
+        new = lines[1:]
+        new[6] = "select 700;"
+        b = commit(r, {"m.sql": "\n".join(new) + "\n"}, "Fix query", "2024-01-02T10:00:00-05:00")
+        self.assertEqual(changed_old_lines(str(r), a, b), {"m.sql": [(1, 1), (8, 1)]})
+
+    def test_broken_cache_never_blocks_a_commit(self):
+        r = self.root / "c"
+        init(r)
+        commit(r, {"a.py": "x = 1\n"}, "start", "2024-01-01T10:00:00-05:00")
+        (r / ".git" / "circadian.json").write_text("{not json")
+        self.assertEqual(main(["check", str(r)]), 0)
+        self.assertEqual(main(["check", str(r), "--strict"]), 0)
+
+    def test_hook_script_only_blocks_in_strict_mode(self):
+        r = self.root / "h"
+        init(r)
+        main(["install-hook", str(r)])
+        text = (r / ".git" / "hooks" / "pre-commit").read_text()
+        self.assertNotIn("exit 1", text)
+
+    def test_impossible_timezone_is_skipped_not_fatal(self):
+        import subprocess
+        r = self.root / "t"
+        init(r)
+        good = commit(r, {"a.py": "x = 1\n"}, "start", "2024-01-01T10:00:00-05:00")
+        tree = subprocess.run(["git", "-C", str(r), "rev-parse", "HEAD^{tree}"], capture_output=True, text=True).stdout.strip()
+        raw = (f"tree {tree}\nparent {good}\nauthor A <a@b> 1700000000 +2500\n"
+               f"committer A <a@b> 1700000000 +0000\n\nweird zone\n")
+        sha = subprocess.run(["git", "-C", str(r), "hash-object", "-t", "commit", "-w", "--stdin", "--literally"],
+                             input=raw, capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "-C", str(r), "update-ref", "HEAD", sha], check=True)
+        self.assertEqual([c.sha for c in read_commits(str(r))], [good])
+
+    def test_empty_repo_is_a_message_not_a_crash(self):
+        r = self.root / "e"
+        init(r)
+        self.assertEqual(main(["report", str(r), "-o", str(self.root / "e.html")]), 1)
+
+    def test_size_note_reports_share_explained(self):
+        from circadian.report import size_note
+        from circadian.stats import Bucket
+        b = Bucket("x", 100, 20, 16.0)  # 20% observed, size predicts 16%, average 10%
+        self.assertIn("about 60%", size_note(b, 0.10))
+
+    def test_partial_trace_limits_the_window(self):
+        r, bad = self._bug_and_fix("app.py")
+        commit(r, {"b.py": "y = 1\n"}, "Fix crash in b", "2024-02-01T12:00:00-05:00")
+        res = trace(str(r), read_commits(str(r)), max_fixes=1)
+        self.assertEqual(res.total_fixes, 2)
+        self.assertIsNotNone(res.window_start)
+
+
 def fake_cache(late_commits: int, late_bad: int, other_commits: int, other_bad: int) -> dict:
     """A profile where midnight-4 AM has its own rate and every other hour shares another."""
     from circadian.stats import Bucket, Profile, BLOCK_NAMES, BLOCKS

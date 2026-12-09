@@ -47,33 +47,49 @@ def is_fix(commit: Commit) -> bool:
     return bool(FIX_PATTERN.search(msg)) and not NOT_A_BUG.search(msg)
 
 
+# Pin diff output so user settings (noprefix, external diff tools, textconv) can't change it.
+DIFF_FLAGS = ("--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "-M")
+
+
+def _changed_files(repo: str, parent: str, sha: str) -> list[tuple[str, str]]:
+    """(old path, new path) for files that existed before and were edited or renamed.
+
+    Added and copied files have no old lines. Deleted files are skipped: removing code
+    is not evidence that each removed line was buggy. Uses -z, so any filename is safe.
+    """
+    toks = git(repo, "diff", *DIFF_FLAGS, "--name-status", "-z", parent, sha).split("\0")
+    files, i = [], 0
+    while i < len(toks) and toks[i]:
+        status = toks[i][0]
+        if status in "RC":
+            old, new, i = toks[i + 1], toks[i + 2], i + 3
+        else:
+            old = new = toks[i + 1]
+            i += 2
+        if status in "MTR":
+            files.append((old, new))
+    return files
+
+
 def changed_old_lines(repo: str, parent: str, sha: str) -> dict[str, list[tuple[int, int]]]:
     """For each file, the line ranges (start, count) in the parent that the commit removed or changed."""
-    # -M: a renamed file shows only its real edits, not "every line deleted".
-    out = git(repo, "diff", "--no-color", "-M", "-U0", "-w", parent, sha)
     ranges: dict[str, list[tuple[int, int]]] = {}
-    path = None
-    for line in out.splitlines():
-        if line.startswith("--- "):
-            p = line[4:]
-            path = p[2:] if p.startswith("a/") else None  # /dev/null means a new file
+    for old, new in _changed_files(repo, parent, sha):
+        if SKIP_PATH.search(old):
             continue
-        if line.startswith("+++ "):
-            if line[4:] == "/dev/null":
-                path = None  # whole file deleted: removing code is not evidence each line was buggy
-            continue
-        if path is None or SKIP_PATH.search(path):
-            continue
-        m = HUNK.match(line)
-        if m:
-            start = int(m.group(1))
-            count = int(m.group(2)) if m.group(2) is not None else 1
-            if count > 0:  # count 0 = pure addition, nothing old to blame
-                ranges.setdefault(path, []).append((start, count))
+        specs = [f":(literal){old}"] + ([f":(literal){new}"] if new != old else [])
+        out = git(repo, "diff", *DIFF_FLAGS, "-U0", "-w", parent, sha, "--", *specs)
+        for line in out.splitlines():
+            m = HUNK.match(line)  # only hunk headers start with "@@"; content lines start with + - or space
+            if m:
+                start = int(m.group(1))
+                count = int(m.group(2)) if m.group(2) is not None else 1
+                if count > 0:  # count 0 = pure addition, nothing old to blame
+                    ranges.setdefault(old, []).append((start, count))
     return ranges
 
 
-def blame_origins(repo: str, parent: str, path: str, spans: list[tuple[int, int]], max_lines: int) -> set[str]:
+def blame_origins(repo: str, parent: str, path: str, spans: list[tuple[int, int]], max_lines: int) -> set[str] | None:
     """Commits that last wrote the given lines of `path` as of `parent`."""
     args = ["blame", "--porcelain", "-w"]
     total = 0
@@ -89,7 +105,7 @@ def blame_origins(repo: str, parent: str, path: str, spans: list[tuple[int, int]
     try:
         out = git(repo, *args)
     except GitError:
-        return set()  # file missing, binary, or not available offline
+        return None  # file missing, binary, or not available offline: counted, never hidden
     origins = set()
     for line in out.splitlines():
         head = line.split(" ", 1)[0]
@@ -120,14 +136,22 @@ class TraceResult:
     # fix-inducing commit sha -> list of fix commit shas that touched its lines
     induced: dict[str, list[str]] = field(default_factory=dict)
     skipped: int = 0
+    blame_failures: int = 0
+    total_fixes: int = 0  # fix commits found in history (traced or not)
+    window_start: object = None  # when only the newest fixes are traced, stats start at the oldest traced fix
 
 
 def trace(repo: str, commits: list[Commit], max_fixes: int = 400, max_lines_per_file: int = 60,
           progress=None) -> TraceResult:
     """Run the SZZ-style trace over the newest `max_fixes` fix commits."""
     known = {c.sha for c in commits}
-    fixes = [c for c in commits if is_fix(c) and len(c.parents) == 1][:max_fixes]
-    result = TraceResult()
+    all_fixes = [c for c in commits if is_fix(c) and len(c.parents) == 1]
+    fixes = all_fixes[:max_fixes]
+    result = TraceResult(total_fixes=len(all_fixes))
+    if len(all_fixes) > len(fixes):
+        # Older commits may have been fixed by fixes we didn't trace; leave them out so every
+        # counted commit had the same chance to be caught.
+        result.window_start = fixes[-1].when
     for i, fix in enumerate(fixes):
         if progress:
             progress(i + 1, len(fixes))
@@ -139,7 +163,11 @@ def trace(repo: str, commits: list[Commit], max_fixes: int = 400, max_lines_per_
             continue
         result.fix_commits.append(fix.sha)
         for path, spans in ranges.items():
-            for origin in blame_origins(repo, parent, path, spans, max_lines_per_file):
+            origins = blame_origins(repo, parent, path, spans, max_lines_per_file)
+            if origins is None:
+                result.blame_failures += 1
+                continue
+            for origin in origins:
                 if origin == fix.sha or origin not in known:
                     continue  # outside the analysed window, or a merge
                 result.induced.setdefault(origin, []).append(fix.sha)
