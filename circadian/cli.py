@@ -6,6 +6,7 @@ import argparse
 import dataclasses
 import json
 import os
+import re
 import sys
 from collections import Counter
 from datetime import datetime
@@ -93,7 +94,9 @@ def pick_examples(commits, induced, profile: Profile, n: int = 3) -> list[dict]:
         days = (fix.when - c.when).days
         out.append({"block": target.label, "sha": c.sha, "time": c.when.strftime("%-I:%M %p"), "subject": c.subject[:90],
                     "fix_sha": fix.sha, "fix_subject": fix.subject[:90], "days": max(days, 0)})
-    out.sort(key=lambda e: e["days"])  # quickest fixes are the clearest receipts
+    strong = re.compile(r"\b(bug|crash|error|exception|regression|broken|wrong|incorrect|fail)", re.IGNORECASE)
+    # clearest receipts: the fix names a real failure and came within 1-90 days
+    out.sort(key=lambda e: (not strong.search(e["fix_subject"]), not 1 <= e["days"] <= 90, e["days"]))
     return out[:n]
 
 

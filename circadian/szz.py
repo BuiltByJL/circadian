@@ -25,7 +25,7 @@ FIX_PATTERN = re.compile(
 )
 # Commits that say "fix" but are not about wrong behaviour.
 NOT_A_BUG = re.compile(
-    r"\b(typos?|spelling|whitespace|lint(ing)?|format(ting)?|style|readme|docs?|pre-commit|auto-?fix(es)?|"
+    r"\b(typos?|spelling|whitespace|lint(ing)?|format(ting)?|style|readme|docs?|documentation|pre-commit|auto-?fix(es)?|"
     r"bump|dependabot|changelog)\b|\[pre-commit\.ci\]",
     re.IGNORECASE,
 )
