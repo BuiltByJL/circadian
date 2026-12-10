@@ -2,54 +2,90 @@
 
 **What time of day does your repo write its bugs?**
 
-Circadian reads a git repository's own history and finds the hours when code was written that later needed a fix. It draws a 24-hour clock of the results and can warn you before a commit at one of your riskier hours.
+Circadian reads a git repository's history. It traces every bug fix back to the commit that wrote the broken lines, then asks: were those commits written at a particular hour? It draws a 24-hour clock of the answer. It can also nudge you before you commit at an hour that is clearly riskier *for your repo*.
 
-In 2011, Eyolfson, Tan and Lam studied the Linux kernel and PostgreSQL. They found that commits made between midnight and 4 AM were buggier than commits made at other times ("Do Time of Day and Developer Experience Affect Commit Bugginess?", MSR 2011). The paper suggests a tool that warns developers about risky times. Circadian is a small, open version of that idea that you can point at your own repository.
+![Circadian report on the Flask repository](docs/report-flask.png)
 
-- Pure Python standard library plus the `git` command. No installs, no AI model, no network calls, no data leaves your machine.
-- Works on any local git repository with full history.
+*The real report for [pallets/flask](https://github.com/pallets/flask): 3,832 commits and 427 bug fixes traced. More on what it found [below](#what-it-found-on-a-real-repo-flask).*
 
-## Quick start
+## Try it in 30 seconds
+
+You need Python 3 (tested on 3.14) and git. Nothing to install, no account, no network, and nothing leaves your machine.
 
 ```bash
-git clone <this repo> && cd circadian
-python3 -m circadian report /path/to/some/repo      # writes circadian-<repo>.html
-python3 -m circadian install-hook /path/to/some/repo # optional: warn-only pre-commit nudge
+# in this folder (download it with the green "Code" button, or git clone)
+python3 -m circadian demo --open
 ```
 
-Open the HTML file in a browser. Hover over a wedge to see the exact numbers.
+This builds a small **synthetic** repo in a temp folder. Its history is invented, with a planted late-night bug pattern. Circadian then finds the pattern, opens the report, and shows the nudge firing at 2 AM. It takes about 5 seconds.
+
+Then point it at any real repo with its full history:
+
+```bash
+python3 -m circadian report /path/to/your/repo --anon     # writes circadian-<repo>.html
+python3 -m circadian install-hook /path/to/your/repo      # optional: warn-only pre-commit nudge
+```
+
+## Why
+
+In 2011, Eyolfson, Tan and Lam studied the Linux kernel and PostgreSQL. They found that commits made between midnight and 4 AM were buggier than commits made at other times ("Do Time of Day and Developer Experience Affect Commit Bugginess?", MSR 2011). They suggested a tool that warns developers at risky times. Fifteen years later, you still can't easily ask that question of *your own* repo. Circadian is that tool. It answers honestly: when your history shows no risky hour, it says so.
+
+## What it found on a real repo (Flask)
+
+Run on Dec 9, 2026, on Flask at commit `49943b5a`, with `--max-fixes 100000 --anon` so every fix commit is traced.
+
+| Time of day | Commits | Later needed a fix | 95% range | Size alone predicts | Who alone predicts | Verdict |
+|---|---:|---:|---:|---:|---:|---|
+| Midnight-4 AM | 323 | 8.0% | 5.6%-11.5% | 6.9% | 8.9% | not clearly different |
+| 4-8 AM | 207 | 3.4% | 1.6%-6.8% | 7.9% | 5.4% | **safer than usual** |
+| 8 AM-noon | 845 | 6.7% | 5.2%-8.6% | 7.4% | 6.6% | not clearly different |
+| Noon-4 PM | 1,058 | 8.4% | 6.9%-10.2% | 8.0% | 8.0% | not clearly different |
+| 4-8 PM | 812 | 8.3% | 6.5%-10.3% | 7.4% | 7.9% | not clearly different |
+| 8 PM-midnight | 587 | 7.5% | 5.6%-9.9% | 7.4% | 7.7% | not clearly different |
+| **All** | **3,832** | **7.6%** | | | | |
+
+- **The 2011 midnight effect did not show up in Flask.** Circadian says that plainly instead of drawing a scary chart.
+- 4-8 AM comes out safer. Commit size doesn't explain it: size alone predicts 7.9%. *Who* commits then explains about half of it: those authors' own averages predict 5.4%.
+- One single hour, **5-6 PM**, stands out: 29 of 204 commits (14%) later needed a fix. It still clears the average after allowing for 24 hours compared at once. Its 4-hour block doesn't, so this is a lead to check, not a law.
+- Six blocks are tested at once, so one can be flagged by chance about 1 time in 4. Treat the 4-8 AM result as a lead, not a finding.
+
+The report shown above came from `--anon`, so it shows no names. Tracing all of it took about 20 seconds on a Mac (19-23 s across our runs).
 
 ## How it works
 
-1. **Find fix commits.** These are commits whose message looks like a bug fix ("fix", "bug", "crash", "regression"...). Typo, docs and lint fixes are skipped.
-2. **Trace back with `git blame`** (the SZZ method, Śliwerski, Zimmermann and Zeller, 2005). Every line a fix deleted or changed existed in the fix's parent commit. `git blame` on that parent shows which earlier commit wrote each of those lines. Those earlier commits are counted as *later needed a fix*.
-3. **Group by the author's local hour.** The hour comes from the timestamp on the author's own clock, not UTC.
-4. **Be honest about uncertainty.**
-   - Each hour and each 4-hour block gets a 95% Wilson confidence interval.
-   - A block is called *riskier* or *safer* only when its whole interval sits above or below the repo average.
-   - Hours with fewer than 20 commits are hatched and treated as "too little data".
-   - Commits from the last 30 days are left out, because their bugs may not have been found yet.
-5. **Per person.** Each top committer is compared with their own average, because people keep different hours.
+1. **Find the bug fixes.** These are commits whose message looks like a fix ("fix", "bug", "crash", "regression"...). Bot commits and typo, docs and formatting fixes are skipped.
+2. **Trace each fix back** (the SZZ method: Śliwerski, Zimmermann and Zeller, 2005). The lines a fix changed existed in the commit just before it. `git blame` on that earlier version shows which commit wrote each of those lines. Those commits *later needed a fix*.
+3. **Group by the author's local hour,** taken from the timestamp on the author's own clock, not UTC.
+4. **Check whether it's really the hour.** Each 4-hour block gets three checks:
+   - **Chance:** a 95% Wilson confidence interval. A block is called *riskier* or *safer* only when the whole interval sits above or below the repo average. Hours with fewer than 20 commits are hatched as "too little data". The tallest single hour is checked against the fact that 24 hours are being compared at once.
+   - **Commit size:** big commits touch more lines, so fixes land on them more often. "Size alone predicts" is the share you'd expect from commit size alone.
+   - **Who:** some people simply commit at night. "Who alone predicts" is the share you'd expect from each author's own average, if the hour didn't matter.
 
-`circadian check` reads the saved profile from `.git/circadian.json`. If the current hour falls in a block that is clearly riskier for you (or for the repo), it prints a short nudge: re-read the diff, run the tests, or park the change until morning. It never blocks a commit unless you install the hook with `--strict`.
+   When either prediction matches the real share, the headline says so.
+5. **Leave out the last 30 days.** Their bugs may not have been found yet.
+
+The **receipts** section lists real commit pairs: a commit, and the fix that later changed its lines. Anyone can check them with `git show`.
+
+**The nudge:** `circadian check` reads the saved profile in `.git/circadian.json`. It warns only when the current hour falls in a block that is clearly riskier for you (or for the repo, if you have too few commits). It suggests re-reading the diff, running the tests, or waiting until morning. It never blocks a commit unless you install the hook with `--strict`, and a broken profile never blocks one either.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `report [repo] [-o out.html] [--since 2020-01-01] [--max-fixes 400] [--settle-days 30] [--people 5] [--anon] [--json out.json]` | Analyse a repo and write the HTML report. Also caches the profile in `.git/`. |
-| `check [repo] [--hour H] [--strict] [-v]` | Warn if now (or hour H) is a risky hour. Used by the hook. |
+| `demo [--open] [-o out.html]` | One-command tour on a synthetic repo with a planted pattern. |
+| `report [repo] [-o out.html] [--since 2020-01-01] [--max-fixes 400] [--settle-days 30] [--people 5] [--anon] [--json out.json]` | Analyse a repo and write the HTML report. Also saves the profile in `.git/`. |
+| `check [repo] [--hour H] [--strict] [-v]` | Warn if now (or hour H) is a risky hour. The hook calls this. |
 | `install-hook [repo] [--strict] [--force]` | Add the pre-commit nudge. Never overwrites an existing hook unless you pass `--force`. |
 
 ## Limits (read these)
 
-- **A pattern, not a cause.** Late-night commits may differ in other ways too: deadline rushes, different people, bigger changes.
-- **SZZ is a heuristic.** Some "fix" commits aren't bug fixes, some bugs are never fixed or never called a fix, and blame can point at a commit that only moved a line. `-w` ignores whitespace-only changes. Bot commits (pre-commit.ci, dependabot) and typo, docs and format fixes are skipped. Fixes that only rename or delete a file don't blame anything.
-- **Commit size.** Big commits touch more lines, so fixes land on them more often. The report shows what commit size alone would predict for each block, so you can see whether size explains a difference.
+- **A pattern, not a cause.** Late-night commits can differ in other ways too, such as deadline rushes. The size and "who" checks cover two of those, not all of them.
+- **SZZ is a heuristic.** Some "fix" commits aren't bug fixes. Some bugs are never fixed, or never called a fix. Blame can point at a commit that only moved a line. `-w` ignores whitespace-only changes. Fixes that only rename or delete a file don't blame anything.
 - **Time zones are only as good as the author's clock.** A commit made on a server set to UTC records UTC.
 - **Rebases and squashes rewrite times.** Repos that squash every pull request show merge times, not writing times.
-- Only the newest `--max-fixes` fix commits are traced (default 400), to keep it fast. When some fixes are left out, the stats only cover commits since the oldest traced fix, so old and new commits get the same chance to be caught. Use `--max-fixes 100000` to trace everything.
-- Files git can't blame (for example, a configured `blame.ignoreRevsFile` that doesn't exist) are counted and shown in the report, never silently dropped. Shallow and partial clones can't be traced fully.
+- **Speed:** by default only the newest 400 fix commits are traced. When some are left out, the stats cover only commits since the oldest traced fix, so old and new commits get a fair chance. Use `--max-fixes 100000` to trace everything.
+- Files git can't blame are counted and shown in the report, never silently dropped. Shallow and partial clones can't be traced fully.
+- **People:** use `--anon` before you share a report. A per-person bug rate is easy to misread as a judgement of that person.
 
 ## Tests
 
@@ -57,13 +93,11 @@ Open the HTML file in a browser. Hover over a wedge to see the exact numbers.
 python3 -m unittest discover -s tests -t .
 ```
 
-The tests build small throwaway git repos with exact commit times. They check, for example, that a bug written at 2 AM and fixed at noon is blamed on the 2 AM commit, that filenames with spaces, quotes and accents are traced, and that a broken cache never blocks a commit (29 tests).
-
-`demo/make_synthetic_repo.py` builds a **synthetic** repo with a planted late-night pattern. Use it to see the chart work. Its numbers are invented and are not findings about real developers.
+The tests build small throwaway git repos with exact commit times. For example, they check that a bug written at 2 AM and fixed at noon is blamed on the 2 AM commit. They check that filenames with spaces, quotes and accents are traced, that a broken profile never blocks a commit, and that a fake night effect caused by commit size, or by one careless night owl, is caught (33 tests).
 
 ## Credits and AI use
 
-- Method: Śliwerski, Zimmermann & Zeller, "When Do Changes Induce Fixes?" (MSR 2005). Question: Eyolfson, Tan & Lam (MSR 2011). All code here is original; no code was copied from other SZZ projects.
-- Built by Jayden Ling for GenHacks Open 2026. AI coding assistants (Anthropic's Claude) helped write the code, tests and docs.
+- Method: Śliwerski, Zimmermann & Zeller, "When Do Changes Induce Fixes?" (MSR 2005). Question: Eyolfson, Tan & Lam (MSR 2011). All code here is original. No code was copied from other SZZ projects.
+- Built by Jayden Ling for GenHacks Open 2026. The first commit is from Dec 9, 2026. AI coding assistants (Anthropic's Claude) helped write the code, tests and docs.
 
 MIT License.
