@@ -16,7 +16,7 @@ from . import __version__
 from .gitdata import GitError, git, is_repo, read_commits
 from .report import MIN_COMMITS, pct, render
 from .stats import BLOCK_NAMES, Bucket, Profile, build_profile
-from .szz import NOT_A_BUG, commit_sizes, trace
+from .szz import NOT_A_BUG, commit_sizes, commit_time, trace, untraceable
 
 CACHE = "circadian.json"
 BLOCK_START = {name: a for (a, _), name in BLOCK_NAMES.items()}
@@ -49,16 +49,19 @@ def cmd_report(a: argparse.Namespace) -> int:
     sizes = commit_sizes(repo)
     all_commits = commits
     if res.window_start is not None:
-        commits = [c for c in commits if c.when >= res.window_start]
-    everyone = build_profile(commits, res.induced, settle_days=a.settle_days, sizes=sizes)
+        commits = [c for c in commits if commit_time(c) > res.window_start]
+    skip = untraceable(sizes)
+    everyone = build_profile(commits, res.induced, settle_days=a.settle_days, sizes=sizes, untraceable=skip)
     top = Counter(c.email for c in commits).most_common(a.people)
     people = []
     for email, _ in top:
-        p = build_profile(commits, res.induced, who=email, email=email, settle_days=a.settle_days)
+        p = build_profile(commits, res.induced, who=email, email=email, settle_days=a.settle_days, untraceable=skip)
         if p.total >= MIN_COMMITS:
             people.append(p)
     meta = {"analysed": len(all_commits), "fixes": len(res.fix_commits), "total_fixes": res.total_fixes,
-            "settle_days": a.settle_days, "blame_failures": res.blame_failures}
+            "settle_days": a.settle_days, "blame_failures": res.blame_failures,
+            "excluded_untraceable": everyone.excluded_untraceable, "excluded_bot": everyone.excluded_bot,
+            "github_utc": sum(1 for c in commits if c.sha in everyone.kept_shas and github_utc(c))}
     if res.window_start is not None:
         meta["window_note"] = (f" (only the newest fixes, so stats cover commits since "
                                f"{res.window_start.strftime('%b %Y')}: {len(commits)} commits)")
@@ -67,7 +70,7 @@ def cmd_report(a: argparse.Namespace) -> int:
     name = a.name or Path(repo).name
     out = Path(a.output or f"circadian-{name}.html")
     shown = [dataclasses.replace(p, who=f"Author {i + 1}") for i, p in enumerate(people)] if a.anon else people
-    examples = pick_examples(all_commits, res.induced, everyone)
+    examples = pick_examples(all_commits, res.induced, everyone, only=everyone.kept_shas)
     out.write_text(render(name, everyone, meta, shown if a.people else None, examples), encoding="utf-8")
     cache = {
         "version": __version__,
@@ -139,15 +142,24 @@ def cmd_replicate(a: argparse.Namespace) -> int:
     return 0
 
 
-def pick_examples(commits, induced, profile: Profile, n: int = 3) -> list[dict]:
-    """Real fix-inducing commits from the flagged block (or midnight-4 AM, the block the 2011 paper is about)."""
+def github_utc(c) -> bool:
+    """Committed by GitHub's web/squash button with a +0000 author offset: the hour may be GitHub's UTC, not the author's."""
+    off = c.when.utcoffset()
+    return c.committer_email == "noreply@github.com" and off is not None and not off
+
+
+def pick_examples(commits, induced, profile: Profile, n: int = 3, only=None) -> list[dict]:
+    """Real fix-inducing commits from the flagged block (or midnight-4 AM, the block the 2011 paper is about).
+
+    `only` limits them to commits the statistics actually counted.
+    """
     flagged = [b for b in profile.blocks if b.verdict(profile.baseline, MIN_COMMITS) == "riskier than usual"]
     target = max(flagged, key=lambda b: b.rate) if flagged else profile.blocks[0]
     lo = BLOCK_START[target.label]
     by_sha = {c.sha: c for c in commits}
     out = []
     for c in commits:  # newest first
-        if c.sha not in induced or not (lo <= c.hour < lo + 4):
+        if c.sha not in induced or not (lo <= c.hour < lo + 4) or (only is not None and c.sha not in only):
             continue
         fix = by_sha.get(induced[c.sha][-1])
         if fix is None:

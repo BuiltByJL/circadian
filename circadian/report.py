@@ -127,22 +127,37 @@ def who_note(b, baseline: float) -> str:
 
 
 def hour_note(profile: Profile) -> str:
-    """Square the tallest wedge with the block verdicts: is one extreme hour out of 24 more than chance?"""
+    """Check every usable hour (20+ commits) against the fact that 24 hours are compared at once."""
     from .stats import adjusted_interval
 
     usable = [(h, b) for h, b in enumerate(profile.hours) if b.commits >= MIN_COMMITS]
     if not usable or not profile.total:
         return ""
-    h, b = max(usable, key=lambda x: x[1].rate)
-    lo, hi = adjusted_interval(b.needed_fix, b.commits, 24)
-    span = f"{_hour_label(h)}-{_hour_label((h + 1) % 24)}"
-    if lo > profile.baseline:
+
+    def span(h: int) -> str:
+        return f"{_hour_label(h)}-{_hour_label((h + 1) % 24)}"
+
+    passing = []
+    for h, b in usable:
+        lo, hi = adjusted_interval(b.needed_fix, b.commits, 24)
+        if lo > profile.baseline:
+            passing.append((lo, hi, h, b))
+    if passing:
+        passing.sort(key=lambda x: -x[0])  # best-supported first: highest adjusted low bound
+        _, _, h, b = passing[0]
         blk = profile.block_for_hour(h)
-        return (f"One single hour does stand out: <b>{span}</b>, where {pct(b.rate)} of {b.commits} commits later "
+        text = (f"One single hour does stand out: <b>{span(h)}</b>, where {pct(b.rate)} of {b.commits} commits later "
                 f"needed a fix, even after allowing for 24 hours being compared at once. Its block ({blk.label}) "
                 f"is {blk.verdict(profile.baseline, MIN_COMMITS)}, so treat it as a lead to check.")
-    return (f"The tallest single hour, {span} ({pct(b.rate)} of {b.commits} commits), is within what chance gives "
-            "when 24 hours are compared at once, so read the 4-hour blocks (outer ring) instead.")
+        if len(passing) > 1:
+            more = ", ".join(f"{span(hh)} ({pct(bb.rate)} of {bb.commits})" for _, _, hh, bb in passing[1:4])
+            text = text.replace("One single hour does stand out", f"{len(passing)} single hours stand out; the best supported is",
+                                1)
+            text += f" Also clear of chance: {more}{', and more' if len(passing) > 4 else ''}."
+        return text
+    h, b = max(usable, key=lambda x: x[1].rate)
+    return (f"The tallest single hour, {span(h)} ({pct(b.rate)} of {b.commits} commits), is within what chance gives "
+            "when 24 hours are compared at once, and so is every other hour, so read the 4-hour blocks (outer ring) instead.")
 
 
 def headline(profile: Profile) -> str:
@@ -179,6 +194,23 @@ def block_rows(profile: Profile) -> str:
             f"<td class=n>{pct(b.expected_who / b.commits) if b.commits and b.expected_who else '-'}</td>"
             f"<td><span class=chip><span style=\"color:{color}\" aria-hidden=true>{icon}</span> {v}</span></td></tr>")
     return "".join(rows)
+
+
+def left_out_note(meta: dict) -> str:
+    """One line under the table: what was left out of the numbers, and the time-zone caveat."""
+    parts = []
+    if meta.get("excluded_untraceable"):
+        parts.append(f"{meta['excluded_untraceable']} commits that touched only docs, lock or data files "
+                     "(the tracer skips those, so they could never show up as needing a fix)")
+    if meta.get("excluded_bot"):
+        parts.append(f"{meta['excluded_bot']} commits by bots")
+    text = ""
+    if parts:
+        text = "Left out of these numbers: " + " and ".join(parts) + ". "
+    if meta.get("github_utc"):
+        text += (f"Caveat: {meta['github_utc']} counted commits were made through GitHub's web or squash button with a "
+                 "+0000 clock. GitHub may stamp those in UTC, so their hour may not be the author's own (not verified).")
+    return f"<p class=sub>{text.strip()}</p>" if text else ""
 
 
 def examples_html(examples: list[dict] | None) -> str:
@@ -255,6 +287,7 @@ th{{color:var(--text-secondary);font-weight:500}} .n{{text-align:right;font-vari
 <p class=sub>"Riskier" or "safer" only when the 95% range does not include the repo average. "Size alone predicts" is the share we'd expect if only commit size mattered (bigger commits touch more lines, so fixes land on them more often). "Who alone predicts" is the share we'd expect from each author's own average, if the hour didn't matter at all. When either matches the share, it explains the difference, not the hour.</p>
 <table><thead><tr><th>Time of day</th><th class=n>Commits</th><th class=n>Later needed a fix</th><th class=n>Share</th><th class=n>95% range</th><th class=n>Size alone predicts</th><th class=n>Who alone predicts</th><th>Verdict</th></tr></thead>
 <tbody>{block_rows(profile)}</tbody></table>
+{left_out_note(meta)}
 {examples_html(examples)}
 {people_html}
 <h2>What this does and doesn't mean</h2>

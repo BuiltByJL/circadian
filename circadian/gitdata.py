@@ -37,6 +37,8 @@ class Commit:
     email: str
     when: datetime  # author time, in the author's own time zone
     subject: str
+    committed: datetime | None = None  # committer time (when it entered this history, e.g. after a rebase)
+    committer_email: str = ""
 
     @property
     def hour(self) -> int:
@@ -50,7 +52,7 @@ class Commit:
 
 def read_commits(repo: str, since: str | None = None, max_count: int | None = None) -> list[Commit]:
     """All non-merge commits, newest first."""
-    fmt = FIELD.join(["%H", "%P", "%an", "%ae", "%aI", "%s"]) + RECORD
+    fmt = FIELD.join(["%H", "%P", "%an", "%ae", "%aI", "%s", "%cI", "%ce"]) + RECORD
     args = ["log", "--no-merges", f"--format={fmt}"]
     if since:
         args.append(f"--since={since}")
@@ -63,13 +65,17 @@ def read_commits(repo: str, since: str | None = None, max_count: int | None = No
         if not rec:
             continue
         parts = rec.split(FIELD)
-        if len(parts) != 6:
+        if len(parts) != 8:
             continue
-        sha, parents, author, email, iso, subject = parts
+        sha, parents, author, email, iso, subject, citso, cemail = parts
         try:
             when = datetime.fromisoformat(iso)
         except ValueError:
             continue  # git allows impossible offsets like +2500; skip those commits
+        try:
+            committed = datetime.fromisoformat(citso)
+        except ValueError:
+            committed = None
         commits.append(
             Commit(
                 sha=sha,
@@ -78,6 +84,8 @@ def read_commits(repo: str, since: str | None = None, max_count: int | None = No
                 email=email.lower(),
                 when=when,
                 subject=subject,
+                committed=committed,
+                committer_email=cemail.lower(),
             )
         )
     return commits

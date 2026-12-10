@@ -40,6 +40,11 @@ SKIP_PATH = re.compile(
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@")
 
 
+def commit_time(c: Commit):
+    """When the commit entered this history: committer time, or author time if that is unknown."""
+    return c.committed or c.when
+
+
 def is_fix(commit: Commit) -> bool:
     msg = commit.subject
     if BOT.search(commit.author) or BOT.search(commit.email):
@@ -114,6 +119,11 @@ def blame_origins(repo: str, parent: str, path: str, spans: list[tuple[int, int]
     return origins
 
 
+def untraceable(sizes: dict[str, int]) -> set[str]:
+    """Commits with no traceable lines (every file skipped, or nothing changed): they can never be blamed."""
+    return {sha for sha, n in sizes.items() if n == 0}
+
+
 def commit_sizes(repo: str) -> dict[str, int]:
     """Lines added + deleted per non-merge commit, ignoring docs, lock and data files. One git call."""
     out = git(repo, "log", "--no-merges", "--numstat", "--format=@%H")
@@ -138,20 +148,21 @@ class TraceResult:
     skipped: int = 0
     blame_failures: int = 0
     total_fixes: int = 0  # fix commits found in history (traced or not)
-    window_start: object = None  # when only the newest fixes are traced, stats start at the oldest traced fix
+    window_start: object = None  # when only the newest fixes are traced, stats start after the newest untraced fix
 
 
 def trace(repo: str, commits: list[Commit], max_fixes: int = 400, max_lines_per_file: int = 60,
           progress=None) -> TraceResult:
     """Run the SZZ-style trace over the newest `max_fixes` fix commits."""
     known = {c.sha for c in commits}
-    all_fixes = [c for c in commits if is_fix(c) and len(c.parents) == 1]
+    # newest first by COMMITTER date (when a fix entered the history), not author date: rebases keep old author dates
+    all_fixes = sorted((c for c in commits if is_fix(c) and len(c.parents) == 1), key=commit_time, reverse=True)
     fixes = all_fixes[:max_fixes]
     result = TraceResult(total_fixes=len(all_fixes))
     if len(all_fixes) > len(fixes):
-        # Older commits may have been fixed by fixes we didn't trace; leave them out so every
-        # counted commit had the same chance to be caught.
-        result.window_start = fixes[-1].when
+        # A commit that entered the history before an untraced fix may have been fixed by it. Leave those out
+        # (stats start after the newest untraced fix) so every counted commit had the same chance to be caught.
+        result.window_start = max(commit_time(c) for c in all_fixes[max_fixes:])
     for i, fix in enumerate(fixes):
         if progress:
             progress(i + 1, len(fixes))

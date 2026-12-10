@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 
 from .gitdata import Commit
+from .szz import BOT
 
 BLOCKS = [(0, 4), (4, 8), (8, 12), (12, 16), (16, 20), (20, 24)]
 BLOCK_NAMES = {
@@ -74,6 +75,9 @@ class Profile:
     hours: list[Bucket]
     blocks: list[Bucket]
     excluded_recent: int
+    excluded_bot: int = 0  # bot-authored commits, left out: the tracer never counts bot fixes either
+    excluded_untraceable: int = 0  # commits whose files are all skipped by the tracer (docs, lock, data): never blamable
+    kept_shas: frozenset = frozenset()  # the commits these numbers are made of
 
     @property
     def baseline(self) -> float:
@@ -92,6 +96,8 @@ class Profile:
             "needed_fix": self.needed_fix,
             "baseline": self.baseline,
             "excluded_recent": self.excluded_recent,
+            "excluded_bot": self.excluded_bot,
+            "excluded_untraceable": self.excluded_untraceable,
             "hours": [b.to_dict(self.baseline) for b in self.hours],
             "blocks": [b.to_dict(self.baseline) for b in self.blocks],
         }
@@ -108,7 +114,8 @@ def size_band_rates(commits: list[Commit], induced: dict[str, list[str]], sizes:
         b = band(sizes.get(c.sha, 0), edges)
         counts[b] += 1
         bad[b] += c.sha in induced
-    return edges, [bad[i] / counts[i] if counts[i] else 0.0 for i in range(3)]
+    overall = sum(bad) / len(commits)
+    return edges, [bad[i] / counts[i] if counts[i] else overall for i in range(3)]
 
 
 def author_rates(commits: list[Commit], induced: dict[str, list[str]], min_commits: int = 20):
@@ -144,34 +151,48 @@ def band(size: int, edges: tuple[int, int]) -> int:
 
 def build_profile(commits: list[Commit], induced: dict[str, list[str]], who: str = "everyone",
                   email: str | None = None, settle_days: int = 30, now: datetime | None = None,
-                  sizes: dict[str, int] | None = None) -> Profile:
+                  sizes: dict[str, int] | None = None, untraceable: set[str] | None = None) -> Profile:
     """Count commits and fix-inducing commits per hour.
 
-    Commits newer than `settle_days` are left out: nobody has had time to find their bugs yet.
+    Left out of every number: commits newer than `settle_days` (nobody has had time to find their bugs yet),
+    commits by bots, and commits in `untraceable` (all their files are ones the tracer skips, so they could never
+    be marked as needing a fix and would only make their hour look safer).
+
+    "Size alone" and "who alone" expectations for a 4-hour block are computed with that block left out,
+    so a real hour effect cannot leak into the rates that are meant to explain it away.
     """
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(days=settle_days)
+    untraceable = untraceable or set()
     hours = [Bucket(f"{h:02d}:00", 0, 0) for h in range(24)]
-    excluded = 0
+    excluded = bots = skipped = 0
     kept = []
     for c in commits:
         if email and c.email != email:
             continue
         if c.when > cutoff:
             excluded += 1
-            continue
-        kept.append(c)
-    bands = size_band_rates(kept, induced, sizes) if sizes else None
-    who_rate = author_rates(kept, induced) if not email else None
+        elif BOT.search(c.author) or BOT.search(c.email):
+            bots += 1
+        elif c.sha in untraceable:
+            skipped += 1
+        else:
+            kept.append(c)
+    bands, who_rate = {}, {}
+    for bi, (lo, hi) in enumerate(BLOCKS):
+        rest = kept
+        bands[bi] = size_band_rates(rest, induced, sizes) if sizes else None
+        who_rate[bi] = author_rates(rest, induced) if not email else None
     for c in kept:
         b = hours[c.hour]
+        bi = c.hour // 4
         b.commits += 1
         if c.sha in induced:
             b.needed_fix += 1
-        if bands:
-            b.expected += bands[1][band(sizes.get(c.sha, 0), bands[0])]
-        if who_rate:
-            b.expected_who += who_rate(c.email)
+        if bands[bi]:
+            b.expected += bands[bi][1][band(sizes.get(c.sha, 0), bands[bi][0])]
+        if who_rate[bi]:
+            b.expected_who += who_rate[bi](c.email)
     blocks = []
     for a, z in BLOCKS:
         blocks.append(Bucket(BLOCK_NAMES[(a, z)], sum(h.commits for h in hours[a:z]),
@@ -179,4 +200,5 @@ def build_profile(commits: list[Commit], induced: dict[str, list[str]], who: str
                              sum(h.expected_who for h in hours[a:z])))
     total = sum(h.commits for h in hours)
     bad = sum(h.needed_fix for h in hours)
-    return Profile(who=who, total=total, needed_fix=bad, hours=hours, blocks=blocks, excluded_recent=excluded)
+    return Profile(who=who, total=total, needed_fix=bad, hours=hours, blocks=blocks, excluded_recent=excluded,
+                   excluded_bot=bots, excluded_untraceable=skipped, kept_shas=frozenset(c.sha for c in kept))
