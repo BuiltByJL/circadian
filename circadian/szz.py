@@ -124,7 +124,9 @@ def ignore_revs(repo: str, commits: list[Commit]) -> set[str]:
 def blame_lines(repo: str, parent: str, path: str, spans: list[tuple[int, int]], max_lines: int,
                 ignore_file: str | None = None):
     """(commit, line number in `parent`, line text) for each blamed line, or None if git can't blame the file."""
-    args = ["blame", "--porcelain", "-w"]  # -w: whitespace-only changes don't take over a line
+    # -w: whitespace-only changes do not take over a line. -M/-C: lines that were only moved or copied
+    # (within a file, or from another file changed in the same commit) are traced to whoever first wrote them.
+    args = ["blame", "--porcelain", "-w", "-M", "-C"]
     if ignore_file:
         args += ["--ignore-revs-file", ignore_file]
     total = 0

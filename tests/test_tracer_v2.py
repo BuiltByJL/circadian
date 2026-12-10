@@ -137,3 +137,28 @@ class NarrowerSkips(unittest.TestCase):
         from circadian.szz import NOT_A_BUG
         for msg in ("Fix comment parsing crash", "fix crash in comment handling"):
             self.assertFalse(NOT_A_BUG.search(msg), msg)
+
+
+class MovedCodeIsTracedToItsAuthor(unittest.TestCase):
+    def test_moved_function_blames_original_author(self):
+        import os, subprocess, tempfile
+        from circadian.szz import blame_lines
+        d = tempfile.mkdtemp()
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+        def g(*a, date="2020-01-01T10:00:00+00:00"):
+            e = dict(env, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
+            return subprocess.run(["git", "-C", d, *a], check=True, capture_output=True, text=True, env=e).stdout.strip()
+
+        g("init", "-q"); g("config", "user.email", "a@x"); g("config", "user.name", "A")
+        body = "".join(f"def f{i}(x):\n    return x * {i} + {i * 7}  # unique line {i}\n" for i in range(12))
+        open(os.path.join(d, "old.py"), "w").write(body)
+        g("add", "old.py"); g("commit", "-qm", "write functions")
+        author_sha = g("rev-parse", "HEAD")
+        os.remove(os.path.join(d, "old.py"))
+        open(os.path.join(d, "new.py"), "w").write("# moved here\n" + body)
+        g("add", "-A"); g("commit", "-qm", "move functions to new module", date="2021-01-01T10:00:00+00:00")
+        head = g("rev-parse", "HEAD")
+        got = blame_lines(d, head, "new.py", [(3, 3)], 60)
+        self.assertTrue(got)
+        self.assertEqual({t[0] for t in got}, {author_sha}, got)
