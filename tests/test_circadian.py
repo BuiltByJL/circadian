@@ -323,7 +323,7 @@ class JudgeGaps(unittest.TestCase):
         p = build_profile(commits, induced, settle_days=0, now=FAR_FUTURE)
         late = p.blocks[0]
         self.assertAlmostEqual(late.expected_who / late.commits, late.rate)
-        self.assertIn("the people, not the hour, may explain most", who_note(late, p.baseline))
+        self.assertIn("who made them, not the hour, may explain most", who_note(late, p.baseline))
 
     def test_tallest_hour_is_judged_against_24_tests(self):
         from circadian.report import hour_note
@@ -335,7 +335,7 @@ class JudgeGaps(unittest.TestCase):
         p = Profile("everyone", 2400, sum(h.needed_fix for h in hours), hours, blocks, 0)
         self.assertIn("within what chance gives", hour_note(p))
         hours[17] = Bucket("17:00", 100, 40)
-        self.assertIn("stands out", hour_note(p))
+        self.assertIn("does stand out", hour_note(p))
 
     def test_typo_commit_receipts_go_last(self):
         from circadian.cli import pick_examples

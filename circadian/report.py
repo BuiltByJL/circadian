@@ -123,7 +123,7 @@ def size_note(b, baseline: float) -> str:
 
 
 def who_note(b, baseline: float) -> str:
-    return _explain(b.expected_who, b, baseline, "who made the commits", "the people")
+    return _explain(b.expected_who, b, baseline, "who made the commits", "who made them")
 
 
 def hour_note(profile: Profile) -> str:
@@ -137,8 +137,10 @@ def hour_note(profile: Profile) -> str:
     lo, hi = adjusted_interval(b.needed_fix, b.commits, 24)
     span = f"{_hour_label(h)}-{_hour_label((h + 1) % 24)}"
     if lo > profile.baseline:
-        return (f"The tallest single hour, <b>{span}</b> ({pct(b.rate)}), stands out even after allowing for 24 hours "
-                "being compared at once.")
+        blk = profile.block_for_hour(h)
+        return (f"One single hour does stand out: <b>{span}</b>, where {pct(b.rate)} of {b.commits} commits later "
+                f"needed a fix, even after allowing for 24 hours being compared at once. Its block ({blk.label}) "
+                f"is {blk.verdict(profile.baseline, MIN_COMMITS)}, so treat it as a lead to check.")
     return (f"The tallest single hour, {span} ({pct(b.rate)} of {b.commits} commits), is within what chance gives "
             "when 24 hours are compared at once, so read the 4-hour blocks (outer ring) instead.")
 
@@ -151,10 +153,10 @@ def headline(profile: Profile) -> str:
         safer = [b for b in profile.blocks if b.verdict(profile.baseline, MIN_COMMITS) == "safer than usual"]
         if safer:
             best = min(safer, key=lambda b: b.rate)
-            return (f"No time of day is clearly riskier than average. One block is clearly <i>safer</i>: code written "
+            return (f"No 4-hour block is clearly riskier than average. One block is clearly <i>safer</i>: code written "
                     f"<b>{html.escape(best.label)}</b> later needed a fix {pct(best.rate)} of the time, vs "
                     f"{pct(profile.baseline)} on average." + size_note(best, profile.baseline) + who_note(best, profile.baseline))
-        return ("No time of day stands out clearly. Hours differ a little, but not more than chance would explain "
+        return ("No 4-hour block stands out clearly. They differ a little, but not more than chance would explain "
                 "with this much data.")
     worst = max(risky, key=lambda b: b.rate)
     ratio = worst.rate / profile.baseline if profile.baseline else 0
