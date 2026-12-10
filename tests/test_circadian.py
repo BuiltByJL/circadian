@@ -306,5 +306,64 @@ class Check(unittest.TestCase):
         self.assertIn("Not enough history", html)
 
 
+class JudgeGaps(unittest.TestCase):
+    """Added after the Dec 9 judge simulation."""
+
+    def test_who_explains_a_fake_night_effect(self):
+        from circadian.report import who_note
+        # one careless author commits only at night, a careful one only by day: the people, not the hour
+        commits, induced = [], {}
+        for i in range(200):
+            night = i % 2 == 0
+            sha = f"{i:040x}"
+            when = datetime(2020, 1, 1 + i % 28, 2 if night else 14, tzinfo=timezone.utc)
+            commits.append(Commit(sha, ("0" * 40,), "x", "night@x" if night else "day@x", when, "work"))
+            if (night and i % 10 < 4) or (not night and i % 20 == 1):
+                induced[sha] = ["f"]
+        p = build_profile(commits, induced, settle_days=0, now=FAR_FUTURE)
+        late = p.blocks[0]
+        self.assertAlmostEqual(late.expected_who / late.commits, late.rate)
+        self.assertIn("the people, not the hour, may explain most", who_note(late, p.baseline))
+
+    def test_tallest_hour_is_judged_against_24_tests(self):
+        from circadian.report import hour_note
+        from circadian.stats import Bucket, Profile, BLOCK_NAMES, BLOCKS
+        hours = [Bucket(f"{h:02d}:00", 100, 8) for h in range(24)]
+        hours[17] = Bucket("17:00", 100, 15)  # a bit tall, but one of 24
+        blocks = [Bucket(BLOCK_NAMES[(a, z)], sum(h.commits for h in hours[a:z]),
+                         sum(h.needed_fix for h in hours[a:z])) for a, z in BLOCKS]
+        p = Profile("everyone", 2400, sum(h.needed_fix for h in hours), hours, blocks, 0)
+        self.assertIn("within what chance gives", hour_note(p))
+        hours[17] = Bucket("17:00", 100, 40)
+        self.assertIn("stands out", hour_note(p))
+
+    def test_typo_commit_receipts_go_last(self):
+        from circadian.cli import pick_examples
+        from circadian.stats import Profile, Bucket
+        t = lambda d, h: datetime(2020, 1, d, h, tzinfo=timezone.utc)
+        mk = lambda sha, when, subj: Commit(sha, ("0" * 40,), "x", "a@x", when, subj)
+        commits = [mk("f2", t(20, 12), "Fix crash in loader"), mk("f1", t(19, 12), "Fix crash in parser"),
+                   mk("b", t(10, 2), "Add parser cache"), mk("a", t(9, 2), "Various typos.")]
+        blocks = [Bucket(n, 50, 5) for n in ["Midnight-4 AM", "4-8 AM", "8 AM-noon", "Noon-4 PM", "4-8 PM", "8 PM-midnight"]]
+        prof = Profile("everyone", 300, 30, [], blocks, 0)
+        ex = pick_examples(commits, {"a": ["f2"], "b": ["f1"]}, prof)
+        self.assertEqual([e["sha"] for e in ex], ["b", "a"])
+        self.assertFalse(ex[0]["flagged"])
+
+    def test_demo_builds_fast_and_the_nudge_fires(self):
+        import contextlib
+        import io
+        from circadian.demo import run_demo
+        with tempfile.TemporaryDirectory() as d:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+                rc = run_demo(str(Path(d) / "out.html"), str(Path(d) / "repo"), False)
+            self.assertEqual(rc, 0)
+            out = buf.getvalue()
+            self.assertIn("SYNTHETIC", out)
+            self.assertIn("it's midnight-4 am on your clock", out)
+            self.assertIn("SYNTHETIC demo repo", (Path(d) / "out.html").read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

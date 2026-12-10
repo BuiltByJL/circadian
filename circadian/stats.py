@@ -36,6 +36,7 @@ class Bucket:
     commits: int
     needed_fix: int
     expected: float = 0.0  # fixes we'd expect from commit size alone (0 = not computed)
+    expected_who: float = 0.0  # fixes we'd expect from who made the commits (each author's own rate)
 
     @property
     def rate(self) -> float:
@@ -110,6 +111,33 @@ def size_band_rates(commits: list[Commit], induced: dict[str, list[str]], sizes:
     return edges, [bad[i] / counts[i] if counts[i] else 0.0 for i in range(3)]
 
 
+def author_rates(commits: list[Commit], induced: dict[str, list[str]], min_commits: int = 20):
+    """Each author's own share of commits that later needed a fix. Authors with few commits share one pooled rate.
+
+    Used to ask "is it the hour, or who commits at that hour?": if a block's share matches what its authors'
+    own averages predict, the people explain the difference, not the clock.
+    """
+    if len(commits) < 30:
+        return None
+    n: dict[str, int] = {}
+    bad: dict[str, int] = {}
+    for c in commits:
+        n[c.email] = n.get(c.email, 0) + 1
+        bad[c.email] = bad.get(c.email, 0) + (c.sha in induced)
+    small = [e for e in n if n[e] < min_commits]
+    pooled_n = sum(n[e] for e in small)
+    pooled = sum(bad[e] for e in small) / pooled_n if pooled_n else 0.0
+    rates = {e: bad[e] / n[e] for e in n if n[e] >= min_commits}
+    return lambda email: rates.get(email, pooled)
+
+
+def adjusted_interval(k: int, n: int, tests: int) -> tuple[float, float]:
+    """Wilson interval widened for `tests` comparisons at once (Bonferroni, 95% overall)."""
+    from statistics import NormalDist
+
+    return wilson(k, n, z=NormalDist().inv_cdf(1 - 0.025 / tests))
+
+
 def band(size: int, edges: tuple[int, int]) -> int:
     return 0 if size <= edges[0] else (1 if size <= edges[1] else 2)
 
@@ -134,6 +162,7 @@ def build_profile(commits: list[Commit], induced: dict[str, list[str]], who: str
             continue
         kept.append(c)
     bands = size_band_rates(kept, induced, sizes) if sizes else None
+    who_rate = author_rates(kept, induced) if not email else None
     for c in kept:
         b = hours[c.hour]
         b.commits += 1
@@ -141,10 +170,13 @@ def build_profile(commits: list[Commit], induced: dict[str, list[str]], who: str
             b.needed_fix += 1
         if bands:
             b.expected += bands[1][band(sizes.get(c.sha, 0), bands[0])]
+        if who_rate:
+            b.expected_who += who_rate(c.email)
     blocks = []
     for a, z in BLOCKS:
         blocks.append(Bucket(BLOCK_NAMES[(a, z)], sum(h.commits for h in hours[a:z]),
-                             sum(h.needed_fix for h in hours[a:z]), sum(h.expected for h in hours[a:z])))
+                             sum(h.needed_fix for h in hours[a:z]), sum(h.expected for h in hours[a:z]),
+                             sum(h.expected_who for h in hours[a:z])))
     total = sum(h.commits for h in hours)
     bad = sum(h.needed_fix for h in hours)
     return Profile(who=who, total=total, needed_fix=bad, hours=hours, blocks=blocks, excluded_recent=excluded)

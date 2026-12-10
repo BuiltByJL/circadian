@@ -16,7 +16,7 @@ from . import __version__
 from .gitdata import GitError, git, is_repo, read_commits
 from .report import MIN_COMMITS, pct, render
 from .stats import BLOCK_NAMES, Bucket, Profile, build_profile
-from .szz import commit_sizes, trace
+from .szz import NOT_A_BUG, commit_sizes, trace
 
 CACHE = "circadian.json"
 BLOCK_START = {name: a for (a, _), name in BLOCK_NAMES.items()}
@@ -105,17 +105,19 @@ def pick_examples(commits, induced, profile: Profile, n: int = 3) -> list[dict]:
         if fix is None:
             continue
         days = (fix.when - c.when).days
-        out.append({"block": target.label, "sha": c.sha, "time": f"{c.hour % 12 or 12}:{c.when.minute:02d} {'AM' if c.hour < 12 else 'PM'}", "subject": c.subject[:90],
+        out.append({"block": target.label, "flagged": bool(flagged), "own_subject_trivial": bool(NOT_A_BUG.search(c.subject)), "sha": c.sha, "time": f"{c.hour % 12 or 12}:{c.when.minute:02d} {'AM' if c.hour < 12 else 'PM'}", "subject": c.subject[:90],
                     "fix_sha": fix.sha, "fix_subject": fix.subject[:90], "days": max(days, 0)})
     strong = re.compile(r"\b(bug|crash|error|exception|regression|broken|wrong|incorrect|fail)", re.IGNORECASE)
     # clearest receipts: the fix names a real failure and came within 1-90 days
-    out.sort(key=lambda e: (not strong.search(e["fix_subject"]), not 1 <= e["days"] <= 90, e["days"]))
+    # a typo/format commit that merely last touched a line is a classic SZZ false alarm: show those last
+    out.sort(key=lambda e: (e["own_subject_trivial"], not strong.search(e["fix_subject"]), not 1 <= e["days"] <= 90,
+                            e["days"]))
     return out[:n]
 
 
 def _profile_from_dict(d: dict) -> Profile:
     def buckets(items):
-        return [Bucket(x["label"], x["commits"], x["needed_fix"]) for x in items]
+        return [Bucket(x["label"], x["commits"], x["needed_fix"]) for x in items]  # expectations not needed
 
     return Profile(who=d["who"], total=d["total"], needed_fix=d["needed_fix"], hours=buckets(d["hours"]),
                    blocks=buckets(d["blocks"]), excluded_recent=d.get("excluded_recent", 0))
@@ -133,7 +135,7 @@ def check_message(cache: dict, email: str | None, hour: int) -> tuple[bool, str]
     block = profile.block_for_hour(hour)
     verdict = block.verdict(profile.baseline, MIN_COMMITS)
     if verdict != "riskier than usual":
-        return False, f"circadian: {block.label} looks {verdict} in {whose} history. Commit away."
+        return False, f"circadian: {block.label} is {verdict} in {whose} history (no warning). Commit away."
     ratio = block.rate / profile.baseline if profile.baseline else 0
     msg = (
         f"\n  circadian: it's {block.label.lower()} on your clock.\n"
@@ -235,6 +237,12 @@ def main(argv: list[str] | None = None) -> int:
     h.add_argument("--strict", action="store_true")
     h.add_argument("--force", action="store_true", help="replace an existing pre-commit hook")
     h.set_defaults(fn=cmd_install_hook)
+
+    d = sub.add_parser("demo", help="one-command tour on a SYNTHETIC repo (planted pattern, ~5 seconds)")
+    d.add_argument("-o", "--output", help="where to write the HTML (default circadian-demo-SYNTHETIC.html)")
+    d.add_argument("--keep", help="build the synthetic repo at this new path instead of a temp folder")
+    d.add_argument("--open", action="store_true", help="open the report in your browser")
+    d.set_defaults(fn=lambda a: __import__("circadian.demo", fromlist=["run_demo"]).run_demo(a.output, a.keep, a.open))
 
     a = ap.parse_args(argv)
     return a.fn(a)
