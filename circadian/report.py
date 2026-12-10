@@ -9,7 +9,7 @@ from datetime import datetime
 from .stats import Profile
 
 # Sequential blue ramp (light -> dark), from the dataviz reference palette.
-RAMP = ["#84b9f3", "#6aabf1", "#519ced", "#338ced", "#257de0", "#2370cd", "#1b64be", "#1757ac", "#0f4a96"]
+WEDGE = "#4a9cf0"
 VERDICT_STYLE = {
     "riskier than usual": ("#dc3c3d", "▲"),
     "safer than usual": ("#0aac23", "▼"),
@@ -81,9 +81,8 @@ def clock_svg(profile: Profile, size: int = 460) -> str:
         if thin:
             fill = "url(#hatch)"
         else:
-            step = min(int(b.rate / top * (len(RAMP) - 1) + 0.5), len(RAMP) - 1)
-            fill = RAMP[step]
-        fade = 1.0 if thin else 0.3 + 0.7 * min(b.commits / cap, 1.0)  # fewer commits, fainter wedge
+            fill = WEDGE  # one colour: length shows the share, brightness shows how much data is behind it
+        fade = 1.0 if thin else 0.25 + 0.75 * min(b.commits / cap, 1.0)  # fewer commits, fainter wedge
         x0, y0 = point(inner, a0)
         x1, y1 = point(r, a0)
         x2, y2 = point(r, a1)
@@ -138,11 +137,10 @@ def _explain(expected: float, b, baseline: float, what: str, cause: str) -> str:
     gap = b.rate - baseline
     if abs(gap) < 1e-9:
         return ""
-    both = (f" {what[0].upper() + what[1:]} alone predicts {pct(exp)} for these commits; they actually had {pct(b.rate)} "
-            f"(repo average {pct(baseline)}).")
+    both = f" {what[0].upper() + what[1:]} alone would predict {pct(exp)},"
     if (exp - baseline) / gap > 0.1:
-        return both + f" So {cause} may explain part of it."
-    return both + f" So {cause} does not seem to explain it."
+        return both + f" so {cause} may explain part of it."
+    return both + f" so {cause} does not seem to explain it."
 
 
 def size_note(b, baseline: float) -> str:
@@ -150,7 +148,7 @@ def size_note(b, baseline: float) -> str:
 
 
 def who_note(b, baseline: float) -> str:
-    return _explain(b.expected_who, b, baseline, "who made the commits", "who made them")
+    return _explain(b.expected_who, b, baseline, "the same people's own averages", "who made them")
 
 
 def hour_note(profile: Profile) -> str:
@@ -315,8 +313,8 @@ th{{color:var(--text-secondary);font-weight:500}} .n{{text-align:right;font-vari
 {clock_svg(profile)}
 <div class=key>
 <div><b style="color:var(--text-primary)">How to read the clock</b></div>
-<div>Each wedge is one hour of the day, on the author's own clock. Longer and darker = a bigger share of that hour's commits later needed a fix. <b style="color:var(--text-primary)">Fainter = fewer commits behind it</b>, so trust it less. The centre gives the overall verdict.</div>
-<div><span class=sw style="background:linear-gradient(90deg,{RAMP[0]},{RAMP[-1]})"></span> share that later needed a fix (low to high)</div>
+<div>Each wedge is one hour of the day, on the author's own clock. Longer = a bigger share of that hour's commits later needed a fix. The centre gives the overall verdict.</div>
+<div><span class=sw style="background:{WEDGE}"></span> <span class=sw style="background:{WEDGE};opacity:.3"></span> bright = many commits behind it; faint = few, so trust it less</div>
 <div><svg width=28 height=12><line x1=0 y1=6 x2=28 y2=6 stroke="currentColor" stroke-width=1.5 stroke-dasharray="4 4"/></svg> repo average ({pct(profile.baseline)})</div>
 <div><svg width=28 height=12><rect width=28 height=12 rx=3 fill="url(#hatch)" stroke="currentColor" stroke-width=.5/></svg> fewer than {MIN_COMMITS} commits: too little data to read</div>
 <div><svg width=28 height=12><line x1=2 y1=6 x2=26 y2=6 stroke="#dc3c3d" stroke-width=5 stroke-linecap=round/></svg> <svg width=28 height=12><line x1=2 y1=6 x2=26 y2=6 stroke="#0aac23" stroke-width=5 stroke-linecap=round/></svg> outer ring: a 4-hour block that is clearly riskier (red) or safer (green); thin grey = not clearly different</div>

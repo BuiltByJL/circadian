@@ -268,8 +268,7 @@ class ReviewFindings(unittest.TestCase):
         from circadian.stats import Bucket
         b = Bucket("x", 100, 20, 16.0)  # 20% observed, size predicts 16%, average 10%
         note = size_note(b, 0.10)
-        self.assertIn("predicts 16%", note)
-        self.assertIn("actually had 20%", note)
+        self.assertIn("predict 16%", note)
         self.assertIn("may explain part of it", note)
         self.assertNotIn("%  of it", note)
         self.assertNotRegex(note, r"explains? about \d+%")

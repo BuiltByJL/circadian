@@ -47,21 +47,21 @@ class Clock(unittest.TestCase):
         self.assertEqual(len(opacities), 24)
         self.assertEqual(max(opacities), 1.0)       # well-supported hours: full colour
         self.assertLess(opacities[5], opacities[4])  # 25 commits: fainter than a 100-commit hour
-        self.assertAlmostEqual(opacities[5], 0.65)
-        self.assertGreaterEqual(min(opacities), 0.3)  # but still visible
+        self.assertAlmostEqual(opacities[5], 0.62)  # 0.25 + 0.75 * 25/50
+        self.assertGreaterEqual(min(opacities), 0.25)  # but still visible
         self.assertIn('fill="url(#hatch)"', svg)      # the 3-commit hour keeps its hatching
 
     def test_legend_mentions_fading(self):
         page = render("x", profile(FLAT), META)
-        self.assertIn("Fainter = fewer commits behind it", page)
+        self.assertIn("faint = few, so trust it less", page)
+        self.assertNotIn("darker", page)  # one colour: darkness no longer carries meaning
 
 
 class Wording(unittest.TestCase):
     def test_no_percentage_of_gap_claim_and_both_numbers_given(self):
         b = Bucket("x", 100, 20, 16.0, 12.0)
-        for note in (size_note(b, 0.10), who_note(b, 0.10)):
-            self.assertIn("for these commits; they actually had 20%", note)
-            self.assertIn("repo average 10%", note)
+        for note, want in ((size_note(b, 0.10), "16%"), (who_note(b, 0.10), "12%")):
+            self.assertIn("alone would predict " + want, note)
             self.assertIn("may explain part of it", note)
             self.assertNotRegex(note, r"explains? about")
             self.assertNotRegex(note, r"\d+% of it")
