@@ -28,7 +28,7 @@ python3 -m circadian install-hook /path/to/your/repo      # optional: warn-only 
 
 ## Why
 
-In 2011, Eyolfson, Tan and Lam studied the Linux kernel and PostgreSQL. They found that commits made between midnight and 4 AM were buggier than commits made at other times ("Do Time of Day and Developer Experience Affect Commit Bugginess?", MSR 2011). They suggested a tool that warns developers at risky times. Fifteen years later, you still can't easily ask that question of *your own* repo. Circadian is that tool. It answers honestly: when your history shows no risky hour, it says so.
+In 2011, Eyolfson, Tan and Lam studied the Linux kernel and PostgreSQL. They found that commits made between midnight and 4 AM were buggier than commits made at other times ("Do Time of Day and Developer Experience Affect Commit Bugginess?", MSR 2011). They suggested a tool that warns developers at risky times. Fifteen years later, you still can't easily ask that question of *your own* repo. Circadian is that tool. It answers honestly: when your history shows no risky hour, it says so. We also used it to re-test the 2011 claim on 9 popular repos, with the rules written down first. The midnight effect [did not hold up](#did-the-2011-midnight-effect-hold-up-a-pre-registered-re-test-on-9-repos).
 
 ## What it found on a real repo (Flask)
 
@@ -65,6 +65,37 @@ Every number above rests on the tracer's guess that "this fix repaired lines tha
 **About 1 in 3 traced links is a real bug origin.** The v3 number is the one we report. We decided before running it that v3 was the last tracer change and its check would be reported whatever it said. The v2 and v3 ranges overlap, so the drop from 42% to 35% may be chance. The rest are mostly "fixes" that weren't really bugs, or code that broke later for other reasons.
 
 Honest limits of this check: the pairs were read by Claude, an AI reader, not a human, and only one reader. Close calls could move the v3 number between about 31% and 42%. Plain SZZ tracers are known to be noisy, so treat every rate in this README as a rough signal. You can run the same check on your own repo: `python3 -m circadian audit /path/to/repo`, then `audit-score`.
+
+## Did the 2011 midnight effect hold up? A pre-registered re-test on 9 repos
+
+Flask is one repo. So we wrote the rules down first (Dec 9, 11:20 PM), before cloning anything: PostgreSQL (one of the two 2011 projects) plus the 8 most-starred Python repos that are 5+ years old, are mostly `.py` files, and aren't lists, tutorials or forks. Same settings for every repo (`report --max-fixes 400 --anon --json`), no per-repo tuning, and no repo dropped after its result. Five picks failed the "mostly `.py`" rule after cloning (sherlock, fastapi, pytorch, PaddleOCR, django) and were replaced by the next ones down the list. Each skip was logged before any report ran.
+
+![Forest plot of the 9-repo re-test](docs/replication-forest.png)
+
+**Result: no.** Across the 7 repos with enough data, midnight-4 AM commits later needed a fix about as often as commits at other hours:
+
+| Pool | Rate ratio | 95% range | Verdict |
+|---|---:|---:|---|
+| Pre-registered (inverse-variance, fixed effect) | 1.06 | 0.92-1.22 | not clearly different |
+| Random effects (lets each repo differ) | 0.99 | 0.77-1.26 | not clearly different |
+| Secondary: 8 AM-noon vs other hours (9 repos) | 0.95 | 0.85-1.06 | not clearly different |
+
+A rate ratio of 1 means "no difference". Flask, the pilot, kept out of the pool, gives 1.11 (0.76-1.62).
+
+- **One repo goes the other way:** tensorflow/models, 1.63 (1.14-2.33). With 9 repos tested, one can come out "riskier" by chance. Its tracer accuracy was also the lowest we measured (below).
+- **PostgreSQL, the 2011 repo, had too little data.** The fixed `--max-fixes 400` covers only its newest ~1,255 commits, and just 19 of those were made midnight-4 AM. A full-history PostgreSQL run would be a new, not pre-registered test, so we didn't swap it in.
+- The repos disagree more than chance alone would explain (I² = 53%). The full page, with every per-repo number and the pre-registration word for word, is made by `replicate`.
+
+**Tracer accuracy on these repos** (extra check, added after the results; 20 random pairs each, seed 2029, read by Claude, an AI reader):
+
+| Repo | Real bug origin | 95% range |
+|---|---:|---:|
+| tensorflow/models | 25% (5/20) | 11%-47% |
+| postgres/postgres | 30% (6/20) | 15%-52% |
+| huggingface/transformers | 40% (8/20) | 22%-61% |
+| Flask (48 pairs, above) | 35% | 23%-50% |
+
+So the tracer is right about 1 time in 3 on other repos too. A noisy tracer blurs real differences toward "no difference", so this re-test can't rule out a small midnight effect. What it shows is that a large, easy-to-see one isn't there.
 
 ## How it works
 
@@ -145,7 +176,7 @@ Each pair shows the origin and the fix (id, subject, date), the file, the lines 
 python3 -m unittest discover -s tests -t .
 ```
 
-The tests build small throwaway git repos with exact commit times. For example, they check that a bug written at 2 AM and fixed at noon is blamed on the 2 AM commit. They check that filenames with spaces, quotes and accents are traced, that a broken profile never blocks a commit, and that a fake night effect caused by commit size, or by one careless night owl, is caught (33 tests for the report and the nudge, plus tests for `--anon` and `replicate`).
+The tests build small throwaway git repos with exact commit times. For example, they check that a bug written at 2 AM and fixed at noon is blamed on the 2 AM commit. They check that filenames with spaces, quotes and accents are traced, that a broken profile never blocks a commit, and that a fake night effect caused by commit size, or by one careless night owl, is caught. There are 101 tests in all, covering the report, the nudge, `--anon`, `replicate`, `audit` and the tracer's skip rules.
 
 ## Credits and AI use
 
