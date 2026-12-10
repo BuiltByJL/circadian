@@ -52,7 +52,8 @@ def cmd_report(a: argparse.Namespace) -> int:
         commits = [c for c in commits if commit_time(c) > res.window_start]
     skip = untraceable(sizes)
     everyone = build_profile(commits, res.induced, settle_days=a.settle_days, sizes=sizes, untraceable=skip)
-    top = Counter(c.email for c in commits).most_common(a.people)
+    n_people = 5 if a.people is None else a.people
+    top = Counter(c.email for c in commits).most_common(n_people)
     people = []
     for email, _ in top:
         p = build_profile(commits, res.induced, who=email, email=email, settle_days=a.settle_days, untraceable=skip)
@@ -60,7 +61,7 @@ def cmd_report(a: argparse.Namespace) -> int:
             people.append(p)
     meta = {"analysed": len(all_commits), "fixes": len(res.fix_commits), "total_fixes": res.total_fixes,
             "settle_days": a.settle_days, "blame_failures": res.blame_failures,
-            "excluded_untraceable": everyone.excluded_untraceable, "excluded_bot": everyone.excluded_bot,
+            "counted": everyone.total, "excluded_untraceable": everyone.excluded_untraceable, "excluded_bot": everyone.excluded_bot,
             "github_utc": sum(1 for c in commits if c.sha in everyone.kept_shas and github_utc(c))}
     if res.window_start is not None:
         meta["window_note"] = (f" (only the newest fixes, so stats cover commits since "
@@ -69,9 +70,10 @@ def cmd_report(a: argparse.Namespace) -> int:
         meta["fail_note"] = f"; {res.blame_failures} files could not be blamed and were skipped"
     name = a.name or Path(repo).name
     out = Path(a.output or f"circadian-{name}.html")
+    hide_people = a.anon and a.people is None  # --anon: no per-person section unless --people N was given
     shown = [dataclasses.replace(p, who=f"Author {i + 1}") for i, p in enumerate(people)] if a.anon else people
     examples = pick_examples(all_commits, res.induced, everyone, only=everyone.kept_shas)
-    out.write_text(render(name, everyone, meta, shown if a.people else None, examples), encoding="utf-8")
+    out.write_text(render(name, everyone, meta, shown if n_people and not hide_people else None, examples), encoding="utf-8")
     cache = {
         "version": __version__,
         "made": datetime.now().isoformat(timespec="seconds"),
@@ -84,7 +86,7 @@ def cmd_report(a: argparse.Namespace) -> int:
         (_git_dir(repo) / CACHE).write_text(json.dumps(cache, indent=1), encoding="utf-8")
     if a.json:
         # --anon: write the aliased profiles (their `who` is "Author N"), never the real-email ones
-        public = dict(cache, people={s.who: s.to_dict() for s in shown}) if a.anon else cache
+        public = dict(cache, people={} if hide_people else {s.who: s.to_dict() for s in shown}) if a.anon else cache
         Path(a.json).write_text(json.dumps(public, indent=1), encoding="utf-8")
     print(f"Report written: {out.resolve()}", file=sys.stderr)
     print(f"{len(commits)} commits, {len(res.fix_commits)} fix commits traced, "
@@ -336,7 +338,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--since", help="only commits after this date, e.g. 2020-01-01")
     r.add_argument("--max-fixes", type=int, default=400, help="newest N fix commits to trace (default 400)")
     r.add_argument("--settle-days", type=int, default=30, help="ignore commits newer than this (default 30)")
-    r.add_argument("--people", type=int, default=5, help="top N committers to profile (0 = none)")
+    r.add_argument("--people", type=int, default=None,
+                   help="top N committers to profile (default 5, 0 = none; with --anon the section is left out unless you give N)")
     r.add_argument("--anon", action="store_true", help="show authors as Author 1, 2... in the report")
     r.add_argument("--json", help="also write the numbers to this JSON file")
     r.add_argument("--no-cache", action="store_true", help="don't save the profile inside .git/")

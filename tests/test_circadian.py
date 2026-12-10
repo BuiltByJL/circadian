@@ -267,7 +267,12 @@ class ReviewFindings(unittest.TestCase):
         from circadian.report import size_note
         from circadian.stats import Bucket
         b = Bucket("x", 100, 20, 16.0)  # 20% observed, size predicts 16%, average 10%
-        self.assertIn("about 60%", size_note(b, 0.10))
+        note = size_note(b, 0.10)
+        self.assertIn("predicts 16%", note)
+        self.assertIn("actually had 20%", note)
+        self.assertIn("may explain part of it", note)
+        self.assertNotIn("%  of it", note)
+        self.assertNotRegex(note, r"explains? about \d+%")
 
     def test_partial_trace_limits_the_window(self):
         r, bad = self._bug_and_fix("app.py")
@@ -351,7 +356,7 @@ class JudgeGaps(unittest.TestCase):
         late = p.blocks[0]
         self.assertGreater(late.rate, p.baseline)
         self.assertAlmostEqual(late.expected_who / late.commits, late.rate, delta=0.05)
-        self.assertIn("who made them, not the hour, may explain most", who_note(late, p.baseline))
+        self.assertIn("who made them may explain part of it", who_note(late, p.baseline))
 
     def test_who_rates_leave_the_judged_block_out(self):
         """An author who ONLY commits at night has no daytime record, so 'who' cannot explain away the night."""

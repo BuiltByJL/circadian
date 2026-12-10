@@ -88,7 +88,7 @@ class Finding2UntraceableAndBots(unittest.TestCase):
         page = out.read_text()
         self.assertIn("Left out of these numbers", page)
         self.assertIn("2 commits that touched only docs, lock or data files", page)
-        self.assertIn("1 commits by bots", page)
+        self.assertIn("1 commit by a bot", page)
         cache = json.loads((self.repo / ".git" / "circadian.json").read_text())  # what `check` reads
         self.assertEqual(cache["everyone"]["hours"][3]["commits"], 0)
 
@@ -143,7 +143,7 @@ class Finding4GithubUtc(unittest.TestCase):
             data = json.loads(js.read_text())
             self.assertEqual(data["meta"]["github_utc"], 1)
             self.assertEqual(data["everyone"]["hours"][2]["commits"], 3)  # no change to the hours
-            self.assertIn("GitHub may stamp those in UTC", out.read_text())
+            self.assertIn("1 counted commit was made through GitHub", out.read_text())
 
 
 class Finding5ReceiptsOnlyFromCountedCommits(unittest.TestCase):

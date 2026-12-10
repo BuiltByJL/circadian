@@ -41,7 +41,7 @@ class AnonDoesNotLeak(unittest.TestCase):
         return out.read_text(), js.read_text()
 
     def test_anon_hides_email_and_name_in_json_and_html(self):
-        page, js = self._report("--anon")
+        page, js = self._report("--anon", "--people", "5")  # asking for people explicitly: aliases only
         for text in (page, js):
             for secret in (SECRET_EMAIL, SECRET_NAME, "quillfeather", "leaktest"):
                 self.assertNotIn(secret.lower(), text.lower())
@@ -49,6 +49,19 @@ class AnonDoesNotLeak(unittest.TestCase):
         self.assertEqual(list(data["people"]), ["Author 1"])
         self.assertEqual(data["people"]["Author 1"]["who"], "Author 1")
         self.assertIn("Receipts", page)  # the receipts section was really rendered and checked
+
+    def test_anon_leaves_the_people_section_out_unless_asked(self):
+        page, js = self._report("--anon")
+        self.assertEqual(json.loads(js)["people"], {})
+        self.assertNotIn("Per person", page)
+        self.assertNotIn("Author 1", page)
+        # the check cache keeps them: `check` needs the profile
+        self.assertIn(SECRET_EMAIL, (self.repo / ".git" / "circadian.json").read_text())
+
+    def test_people_without_anon_still_default_to_shown(self):
+        page, js = self._report()
+        self.assertIn("Per person", page)
+        self.assertIn(SECRET_EMAIL, js)
 
     def test_without_anon_real_identity_is_kept(self):
         """Guards the test above: the secret does appear when --anon is off, so the check can fail."""

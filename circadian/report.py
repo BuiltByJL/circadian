@@ -23,6 +23,24 @@ def pct(x: float) -> str:
     return f"{100 * x:.0f}%" if x >= 0.1 else f"{100 * x:.1f}%"
 
 
+def plural(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def overall_verdict(profile: Profile) -> str:
+    """Short verdict for the clock centre, from the same block verdicts the headline uses."""
+    if not profile.total:
+        return ""
+    vs = [(b, b.verdict(profile.baseline, MIN_COMMITS)) for b in profile.blocks]
+    risky = [b for b, v in vs if v == "riskier than usual"]
+    if risky:
+        return f"Riskier: {max(risky, key=lambda b: b.rate).label}"
+    safer = [b for b, v in vs if v == "safer than usual"]
+    if safer:
+        return f"Safer: {min(safer, key=lambda b: b.rate).label}"
+    return "No riskier block"
+
+
 def _hour_label(h: int) -> str:
     if h == 0:
         return "12a"
@@ -37,6 +55,8 @@ def clock_svg(profile: Profile, size: int = 460) -> str:
     inner, outer = 62, size / 2 - 40
     usable = [b.rate for b in profile.hours if b.commits >= MIN_COMMITS]
     top = max(usable + [profile.baseline * 1.5, 0.01])
+
+    cap = max(2 * MIN_COMMITS, 0.5 * max((b.commits for b in profile.hours), default=0))  # commits for full colour
 
     def radius(rate: float) -> float:
         return inner + (outer - inner) * min(rate / top, 1.0)
@@ -63,6 +83,7 @@ def clock_svg(profile: Profile, size: int = 460) -> str:
         else:
             step = min(int(b.rate / top * (len(RAMP) - 1) + 0.5), len(RAMP) - 1)
             fill = RAMP[step]
+        fade = 1.0 if thin else 0.3 + 0.7 * min(b.commits / cap, 1.0)  # fewer commits, fainter wedge
         x0, y0 = point(inner, a0)
         x1, y1 = point(r, a0)
         x2, y2 = point(r, a1)
@@ -73,7 +94,7 @@ def clock_svg(profile: Profile, size: int = 460) -> str:
         tip = (f"{_hour_label(h)}-{_hour_label((h + 1) % 24)}: {b.needed_fix} of {b.commits} commits later needed a fix "
                f"({pct(b.rate)}; 95% range {pct(lo)}-{pct(hi)})" + (" - too little data" if thin else
                ". Single hours are noisy; the verdicts use 4-hour blocks."))
-        parts.append(f'<path class="wedge" d="{d}" fill="{fill}" stroke="var(--surface)" stroke-width="1">'
+        parts.append(f'<path class="wedge" d="{d}" fill="{fill}" fill-opacity="{fade:.2f}" stroke="var(--surface)" stroke-width="1">'
                      f'<title>{html.escape(tip)}</title></path>')
     # outer ring: one arc per 4-hour block, coloured by its verdict (the verdicts the headline uses)
     ring = outer + 6
@@ -96,30 +117,36 @@ def clock_svg(profile: Profile, size: int = 460) -> str:
         x, y = point(outer + 18, math.radians(h * 15))
         parts.append(f'<text x="{x:.1f}" y="{y:.1f}" class="hl" text-anchor="middle" dominant-baseline="middle">'
                      f'{_hour_label(h)}</text>')
-    parts.append(f'<text x="{cx}" y="{cy - 8}" class="cbig" text-anchor="middle">{pct(profile.baseline)}</text>')
-    parts.append(f'<text x="{cx}" y="{cy + 14}" class="csmall" text-anchor="middle">average</text>')
+    verdict = overall_verdict(profile)
+    if verdict:
+        head, _, tail = verdict.partition(": ")
+        lines = [head + ":", tail] if tail else [verdict]
+        tspans = "".join(f'<tspan x="{cx}" dy="{0 if i == 0 else 14}">{html.escape(t)}</tspan>' for i, t in enumerate(lines))
+        parts.append(f'<text x="{cx}" y="{cy - 30 if tail else cy - 22}" class="cv" text-anchor="middle" '
+                     f'aria-label="{html.escape(verdict)}">{tspans}</text>')
+    parts.append(f'<text x="{cx}" y="{cy + 18}" class="cbig" text-anchor="middle">{pct(profile.baseline)}</text>')
+    parts.append(f'<text x="{cx}" y="{cy + 36}" class="csmall" text-anchor="middle">average</text>')
     parts.append("</svg>")
     return "".join(parts)
 
 
 def _explain(expected: float, b, baseline: float, what: str, cause: str) -> str:
-    """How much of this block's difference from average would `what` alone predict?"""
+    """Compare this block's share with what `what` alone predicts. Two rates side by side, no causal split."""
     if not expected or not b.commits:
         return ""
     exp = expected / b.commits
     gap = b.rate - baseline
     if abs(gap) < 1e-9:
         return ""
-    share = (exp - baseline) / gap
-    if share >= 0.7:
-        return f" But {what} alone predicts {pct(exp)} for these commits, so {cause}, not the hour, may explain most of it."
-    if share <= 0.3:
-        return f" {what[0].upper() + what[1:]} alone predicts {pct(exp)}, so {cause} does not explain it."
-    return f" {what[0].upper() + what[1:]} alone predicts {pct(exp)}, so {cause} explains about {share:.0%} of it."
+    both = (f" {what[0].upper() + what[1:]} alone predicts {pct(exp)} for these commits; they actually had {pct(b.rate)} "
+            f"(repo average {pct(baseline)}).")
+    if (exp - baseline) / gap > 0.1:
+        return both + f" So {cause} may explain part of it."
+    return both + f" So {cause} does not seem to explain it."
 
 
 def size_note(b, baseline: float) -> str:
-    return _explain(b.expected, b, baseline, "commit size", "size")
+    return _explain(b.expected, b, baseline, "commit size", "commit size")
 
 
 def who_note(b, baseline: float) -> str:
@@ -196,20 +223,29 @@ def block_rows(profile: Profile) -> str:
     return "".join(rows)
 
 
+def header_counts(meta: dict, profile: Profile) -> str:
+    read = plural(meta["analysed"], "commit")
+    return f"{read} read, {profile.total} counted after leaving out recent, bot and untraceable ones."
+
+
 def left_out_note(meta: dict) -> str:
     """One line under the table: what was left out of the numbers, and the time-zone caveat."""
     parts = []
-    if meta.get("excluded_untraceable"):
-        parts.append(f"{meta['excluded_untraceable']} commits that touched only docs, lock or data files "
+    n = meta.get("excluded_untraceable", 0)
+    if n:
+        parts.append(f"{plural(n, 'commit')} that touched only docs, lock or data files "
                      "(the tracer skips those, so they could never show up as needing a fix)")
-    if meta.get("excluded_bot"):
-        parts.append(f"{meta['excluded_bot']} commits by bots")
+    n = meta.get("excluded_bot", 0)
+    if n:
+        parts.append(f"{plural(n, 'commit')} by {'a bot' if n == 1 else 'bots'}")
     text = ""
     if parts:
         text = "Left out of these numbers: " + " and ".join(parts) + ". "
-    if meta.get("github_utc"):
-        text += (f"Caveat: {meta['github_utc']} counted commits were made through GitHub's web or squash button with a "
-                 "+0000 clock. GitHub may stamp those in UTC, so their hour may not be the author's own (not verified).")
+    n = meta.get("github_utc", 0)
+    if n:
+        text += (f"Caveat: {plural(n, 'counted commit')} {'was' if n == 1 else 'were'} made through GitHub's web or squash "
+                 "button with a +0000 clock. GitHub may stamp commits like that in UTC, so the hour may not be the "
+                 "author's own (not verified).")
     return f"<p class=sub>{text.strip()}</p>" if text else ""
 
 
@@ -260,7 +296,7 @@ h1{{font-size:30px;margin:0 0 4px}} h2{{font-size:20px;margin:40px 0 4px}}
 @media (max-width:760px){{.grid{{grid-template-columns:1fr}}}}
 .clock{{width:100%;height:auto}} .clock .wedge:hover{{opacity:.75}}
 .hl{{font-size:13px;fill:var(--text-secondary)}} .cbig{{font-size:26px;font-weight:600;fill:var(--text-primary)}}
-.csmall{{font-size:12px;fill:var(--text-secondary)}}
+.csmall{{font-size:12px;fill:var(--text-secondary)}} .cv{{font-size:12px;font-weight:600;fill:var(--text-primary)}}
 .key{{font-size:14px;color:var(--text-secondary)}} .key div{{margin:8px 0;display:flex;gap:8px;align-items:center}}
 .sw{{width:28px;height:12px;border-radius:3px;display:inline-block}}
 table{{border-collapse:collapse;width:100%;font-size:15px}} th,td{{padding:8px 10px;border-bottom:1px solid var(--grid);text-align:left}}
@@ -269,14 +305,14 @@ th{{color:var(--text-secondary);font-weight:500}} .n{{text-align:right;font-vari
 .caveat{{border-left:3px solid var(--grid);padding:4px 16px;color:var(--text-secondary);font-size:14px}}
 </style></head><body><main>
 <h1>Circadian: when does <code>{html.escape(repo_name)}</code> write its bugs?</h1>
-<p class=sub>{meta['analysed']} commits read, {meta['fixes']} of {meta.get('total_fixes', meta['fixes'])} fix commits traced back with <code>git blame</code>{meta.get('window_note', '')}{meta.get('fail_note', '')}. Generated {datetime.now().strftime('%b %d, %Y %H:%M')}.</p>
+<p class=sub>{header_counts(meta, profile)} {meta['fixes']} of {meta.get('total_fixes', meta['fixes'])} fix commits traced back with <code>git blame</code>{meta.get('window_note', '')}{meta.get('fail_note', '')}. Generated {datetime.now().strftime('%b %d, %Y %H:%M')}.</p>
 <p class=lead>{headline(profile)}</p>
 <p class=sub>"Later needed a fix" means a newer bug-fix commit changed lines this commit wrote (traced with <code>git blame</code>). {hour_note(profile)}</p>
 <div class=grid>
 {clock_svg(profile)}
 <div class=key>
 <div><b style="color:var(--text-primary)">How to read the clock</b></div>
-<div>Each wedge is one hour of the day, on the author's own clock. Longer and darker = a bigger share of that hour's commits later needed a fix.</div>
+<div>Each wedge is one hour of the day, on the author's own clock. Longer and darker = a bigger share of that hour's commits later needed a fix. <b style="color:var(--text-primary)">Fainter = fewer commits behind it</b>, so trust it less. The centre gives the overall verdict.</div>
 <div><span class=sw style="background:linear-gradient(90deg,{RAMP[0]},{RAMP[-1]})"></span> share that later needed a fix (low to high)</div>
 <div><svg width=28 height=12><line x1=0 y1=6 x2=28 y2=6 stroke="currentColor" stroke-width=1.5 stroke-dasharray="4 4"/></svg> repo average ({pct(profile.baseline)})</div>
 <div><svg width=28 height=12><rect width=28 height=12 rx=3 fill="url(#hatch)" stroke="currentColor" stroke-width=.5/></svg> fewer than {MIN_COMMITS} commits: too little data to read</div>
