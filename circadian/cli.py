@@ -80,7 +80,8 @@ def cmd_report(a: argparse.Namespace) -> int:
     if not a.no_cache:
         (_git_dir(repo) / CACHE).write_text(json.dumps(cache, indent=1), encoding="utf-8")
     if a.json:
-        public = dict(cache, people={s.who: p.to_dict() for s, p in zip(shown, people)}) if a.anon else cache
+        # --anon: write the aliased profiles (their `who` is "Author N"), never the real-email ones
+        public = dict(cache, people={s.who: s.to_dict() for s in shown}) if a.anon else cache
         Path(a.json).write_text(json.dumps(public, indent=1), encoding="utf-8")
     print(f"Report written: {out.resolve()}", file=sys.stderr)
     print(f"{len(commits)} commits, {len(res.fix_commits)} fix commits traced, "
