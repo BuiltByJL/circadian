@@ -94,8 +94,8 @@ def changed_old_lines(repo: str, parent: str, sha: str) -> dict[str, list[tuple[
     return ranges
 
 
-def blame_origins(repo: str, parent: str, path: str, spans: list[tuple[int, int]], max_lines: int) -> set[str] | None:
-    """Commits that last wrote the given lines of `path` as of `parent`."""
+def blame_lines(repo: str, parent: str, path: str, spans: list[tuple[int, int]], max_lines: int):
+    """(commit, line number in `parent`, line text) for each blamed line, or None if git can't blame the file."""
     args = ["blame", "--porcelain", "-w"]
     total = 0
     for start, count in spans:
@@ -105,18 +105,30 @@ def blame_origins(repo: str, parent: str, path: str, spans: list[tuple[int, int]
         args += ["-L", f"{start},{start + count - 1}"]
         total += count
     if total == 0:
-        return set()
+        return []
     args += [parent, "--", path]
     try:
         out = git(repo, *args)
     except GitError:
         return None  # file missing, binary, or not available offline: counted, never hidden
-    origins = set()
+    found, cur = [], None
     for line in out.splitlines():
-        head = line.split(" ", 1)[0]
-        if len(head) == 40 and all(c in "0123456789abcdef" for c in head):
-            origins.add(head)
-    return origins
+        if line.startswith("\t"):
+            if cur:
+                found.append((cur[0], cur[1], line[1:]))
+            cur = None
+            continue
+        parts = line.split(" ")
+        if len(parts) >= 3 and len(parts[0]) == 40 and all(c in "0123456789abcdef" for c in parts[0]) \
+                and parts[2].isdigit():
+            cur = (parts[0], int(parts[2]))
+    return found
+
+
+def blame_origins(repo: str, parent: str, path: str, spans: list[tuple[int, int]], max_lines: int) -> set[str] | None:
+    """Commits that last wrote the given lines of `path` as of `parent`."""
+    found = blame_lines(repo, parent, path, spans, max_lines)
+    return None if found is None else {sha for sha, _, _ in found}
 
 
 def untraceable(sizes: dict[str, int]) -> set[str]:
@@ -152,8 +164,12 @@ class TraceResult:
 
 
 def trace(repo: str, commits: list[Commit], max_fixes: int = 400, max_lines_per_file: int = 60,
-          progress=None) -> TraceResult:
-    """Run the SZZ-style trace over the newest `max_fixes` fix commits."""
+          progress=None, pairs: list | None = None) -> TraceResult:
+    """Run the SZZ-style trace over the newest `max_fixes` fix commits.
+
+    If `pairs` is a list, every traced pair is appended to it as a dict: origin, fix, path (in the fix's parent)
+    and the blamed lines [(line number in the parent, text)]. Used by `circadian audit`.
+    """
     known = {c.sha for c in commits}
     # newest first by COMMITTER date (when a fix entered the history), not author date: rebases keep old author dates
     all_fixes = sorted((c for c in commits if is_fix(c) and len(c.parents) == 1), key=commit_time, reverse=True)
@@ -174,12 +190,15 @@ def trace(repo: str, commits: list[Commit], max_fixes: int = 400, max_lines_per_
             continue
         result.fix_commits.append(fix.sha)
         for path, spans in ranges.items():
-            origins = blame_origins(repo, parent, path, spans, max_lines_per_file)
-            if origins is None:
+            found = blame_lines(repo, parent, path, spans, max_lines_per_file)
+            if found is None:
                 result.blame_failures += 1
                 continue
-            for origin in origins:
+            for origin in {sha for sha, _, _ in found}:
                 if origin == fix.sha or origin not in known:
                     continue  # outside the analysed window, or a merge
                 result.induced.setdefault(origin, []).append(fix.sha)
+                if pairs is not None:
+                    pairs.append({"origin": origin, "fix": fix.sha, "path": path,
+                                  "lines": sorted((n, t) for sha, n, t in found if sha == origin)})
     return result

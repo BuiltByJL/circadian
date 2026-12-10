@@ -148,6 +148,63 @@ def github_utc(c) -> bool:
     return c.committer_email == "noreply@github.com" and off is not None and not off
 
 
+def cmd_audit(a: argparse.Namespace) -> int:
+    from .audit import build_sheet, sample_pairs
+
+    repo = os.path.abspath(a.repo)
+    if not is_repo(repo):
+        print(f"Not a git repository: {repo}", file=sys.stderr)
+        return 2
+    print(f"Reading history of {repo} ...", file=sys.stderr)
+    try:
+        commits = read_commits(repo, since=a.since)
+    except GitError:
+        commits = []
+    if not commits:
+        print("No commits found.", file=sys.stderr)
+        return 1
+    pairs: list = []
+    res = trace(repo, commits, max_fixes=a.max_fixes, progress=_progress, pairs=pairs)
+    sizes = commit_sizes(repo)
+    kept_commits = commits
+    if res.window_start is not None:
+        kept_commits = [c for c in commits if commit_time(c) > res.window_start]
+    # same exclusions as `report`: only commits the statistics counted can be an origin
+    everyone = build_profile(kept_commits, res.induced, settle_days=a.settle_days, sizes=sizes,
+                             untraceable=untraceable(sizes))
+    pairs = [p for p in pairs if p["origin"] in everyone.kept_shas]
+    if not pairs:
+        print("No traced pairs to audit.", file=sys.stderr)
+        return 1
+    sample = sample_pairs(pairs, a.n, a.seed)
+    name = a.name or Path(repo).name
+    out = Path(a.output or f"circadian-audit-{name}.md")
+    out.write_text(build_sheet(repo, name, sample, {c.sha: c for c in commits}, len(pairs), a.seed, a.max_fixes),
+                   encoding="utf-8")
+    print(f"Audit sheet written: {out.resolve()} ({len(sample)} pairs of {len(pairs)})", file=sys.stderr)
+    return 0
+
+
+def cmd_audit_score(a: argparse.Namespace) -> int:
+    from .audit import parse_sheet, score
+
+    try:
+        counts = parse_sheet(Path(a.sheet).read_text(encoding="utf-8"))
+    except OSError as e:
+        print(f"circadian audit-score: cannot read {a.sheet}: {e}", file=sys.stderr)
+        return 2
+    s = score(counts)
+    print(f"real bug origin: {counts['real']}   not a bug origin: {counts['not']}   can't tell: {counts['unsure']}")
+    if counts["unfilled"] or counts["ambiguous"]:
+        print(f"unfilled: {counts['unfilled']}   more than one box ticked: {counts['ambiguous']}   (both left out)")
+    if s["precision"] is None:
+        print("No decided items yet: tick real or not on some pairs, then run this again.")
+    else:
+        print(f"precision = real / (real + not) = {counts['real']}/{s['decided']} = {100 * s['precision']:.0f}% "
+              f"(95% range {100 * s['low']:.0f}%-{100 * s['high']:.0f}%, Wilson). \"Can't tell\" items are left out.")
+    return 0
+
+
 def pick_examples(commits, induced, profile: Profile, n: int = 3, only=None) -> list[dict]:
     """Real fix-inducing commits from the flagged block (or midnight-4 AM, the block the 2011 paper is about).
 
@@ -306,6 +363,21 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--prereg", help="text file with the pre-registration, shown word for word")
     p.add_argument("--title", default="Circadian replication study")
     p.set_defaults(fn=cmd_replicate)
+
+    u = sub.add_parser("audit", help="write a sheet of random traced pairs for you to check by hand")
+    u.add_argument("repo", nargs="?", default=".")
+    u.add_argument("-n", type=int, default=50, help="pairs to draw (default 50)")
+    u.add_argument("--seed", type=int, default=2026)
+    u.add_argument("--max-fixes", type=int, default=400, help="same as report (default 400)")
+    u.add_argument("--since", help="same as report")
+    u.add_argument("--settle-days", type=int, default=30, help="same as report (default 30)")
+    u.add_argument("--name", help="name shown in the sheet")
+    u.add_argument("-o", "--output", help="default circadian-audit-<repo>.md")
+    u.set_defaults(fn=cmd_audit)
+
+    us = sub.add_parser("audit-score", help="score a filled audit sheet: precision with a 95% range")
+    us.add_argument("sheet")
+    us.set_defaults(fn=cmd_audit_score)
 
     d = sub.add_parser("demo", help="one-command tour on a SYNTHETIC repo (planted pattern, ~5 seconds)")
     d.add_argument("-o", "--output", help="where to write the HTML (default circadian-demo-SYNTHETIC.html)")
