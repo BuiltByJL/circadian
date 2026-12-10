@@ -235,6 +235,9 @@ def left_out_note(meta: dict) -> str:
     if n:
         parts.append(f"{plural(n, 'commit')} that touched only docs, lock or data files "
                      "(the tracer skips those, so they could never show up as needing a fix)")
+    n = meta.get("excluded_format", 0)
+    if n:
+        parts.append(f"{plural(n, 'bulk reformat commit')} (blame looks through those)")
     n = meta.get("excluded_bot", 0)
     if n:
         parts.append(f"{plural(n, 'commit')} by {'a bot' if n == 1 else 'bots'}")

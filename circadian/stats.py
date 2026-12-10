@@ -76,6 +76,7 @@ class Profile:
     blocks: list[Bucket]
     excluded_recent: int
     excluded_bot: int = 0  # bot-authored commits, left out: the tracer never counts bot fixes either
+    excluded_format: int = 0  # bulk reformat commits (black, isort...): blame looks through them, so they never get blamed
     excluded_untraceable: int = 0  # commits whose files are all skipped by the tracer (docs, lock, data): never blamable
     kept_shas: frozenset = frozenset()  # the commits these numbers are made of
 
@@ -98,6 +99,7 @@ class Profile:
             "excluded_recent": self.excluded_recent,
             "excluded_bot": self.excluded_bot,
             "excluded_untraceable": self.excluded_untraceable,
+            "excluded_format": self.excluded_format,
             "hours": [b.to_dict(self.baseline) for b in self.hours],
             "blocks": [b.to_dict(self.baseline) for b in self.blocks],
         }
@@ -151,11 +153,12 @@ def band(size: int, edges: tuple[int, int]) -> int:
 
 def build_profile(commits: list[Commit], induced: dict[str, list[str]], who: str = "everyone",
                   email: str | None = None, settle_days: int = 30, now: datetime | None = None,
-                  sizes: dict[str, int] | None = None, untraceable: set[str] | None = None) -> Profile:
+                  sizes: dict[str, int] | None = None, untraceable: set[str] | None = None,
+                  format_commits: set[str] | None = None) -> Profile:
     """Count commits and fix-inducing commits per hour.
 
     Left out of every number: commits newer than `settle_days` (nobody has had time to find their bugs yet),
-    commits by bots, and commits in `untraceable` (all their files are ones the tracer skips, so they could never
+    commits by bots, bulk-format commits (`format_commits`), and commits in `untraceable` (all their files are ones the tracer skips, so they could never
     be marked as needing a fix and would only make their hour look safer).
 
     "Size alone" and "who alone" expectations for a 4-hour block are computed with that block left out,
@@ -164,8 +167,9 @@ def build_profile(commits: list[Commit], induced: dict[str, list[str]], who: str
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(days=settle_days)
     untraceable = untraceable or set()
+    format_commits = format_commits or set()
     hours = [Bucket(f"{h:02d}:00", 0, 0) for h in range(24)]
-    excluded = bots = skipped = 0
+    excluded = bots = skipped = formatted = 0
     kept = []
     for c in commits:
         if email and c.email != email:
@@ -174,6 +178,8 @@ def build_profile(commits: list[Commit], induced: dict[str, list[str]], who: str
             excluded += 1
         elif BOT.search(c.author) or BOT.search(c.email):
             bots += 1
+        elif c.sha in format_commits:
+            formatted += 1
         elif c.sha in untraceable:
             skipped += 1
         else:
@@ -201,4 +207,4 @@ def build_profile(commits: list[Commit], induced: dict[str, list[str]], who: str
     total = sum(h.commits for h in hours)
     bad = sum(h.needed_fix for h in hours)
     return Profile(who=who, total=total, needed_fix=bad, hours=hours, blocks=blocks, excluded_recent=excluded,
-                   excluded_bot=bots, excluded_untraceable=skipped, kept_shas=frozenset(c.sha for c in kept))
+                   excluded_bot=bots, excluded_untraceable=skipped, excluded_format=formatted, kept_shas=frozenset(c.sha for c in kept))

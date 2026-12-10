@@ -15,6 +15,8 @@ line is not proof that line was wrong. Every report says so.
 from __future__ import annotations
 
 import re
+import os
+import tempfile
 from dataclasses import dataclass, field
 
 from .gitdata import Commit, GitError, git
@@ -26,16 +28,25 @@ FIX_PATTERN = re.compile(
 # Commits that say "fix" but are not about wrong behaviour.
 NOT_A_BUG = re.compile(
     r"\b(typos?|spelling|whitespace|lint(ing)?|format(ting)?|style|readme|docs?|documentation|pre-commit|auto-?fix(es)?|"
-    r"bump|dependabot|changelog)\b|\[pre-commit\.ci\]",
+    r"bump|dependabot|changelog|typing|type[- ]hints?|type[- ]annotations?|mypy|pyright|deprecat\w*|wording|grammar|"
+    r"comments?|docstrings?)\b|\[pre-commit\.ci\]",
     re.IGNORECASE,
 )
 BOT = re.compile(r"\[bot\]|pre-commit-ci|dependabot|renovate", re.IGNORECASE)
 
 # Files whose changes we do not trace: docs, lock files, generated data.
 SKIP_PATH = re.compile(
-    r"(\.(md|rst|txt|lock|json|ya?ml|toml|csv|svg|png|jpe?g|gif|ico|pdf)$)|(^|/)(docs?|changelog|vendor|node_modules)/",
+    r"(\.(md|rst|txt|lock|json|ya?ml|toml|csv|svg|png|jpe?g|gif|ico|pdf)$)|(^|/)(docs?|changelog|vendor|node_modules)/"
+    # changelog-type files, with or without an extension: CHANGES, CHANGELOG.rst, HISTORY.txt, NEWS, AUTHORS ...
+    r"|(^|/)(changes|changelog|history|news|authors|contributors|release_notes)[^/]*$",
     re.IGNORECASE,
 )
+
+# Bulk-format commits: blame ignores them, so a line that was only reformatted is blamed on whoever wrote it.
+FORMAT_COMMIT = re.compile(
+    r"\b(reformat\w*|black|isort|prettier|autopep8|yapf|ruff format|autoformat\w*|apply formatting|code style|"
+    r"pre-commit autoupdate)\b", re.IGNORECASE)
+IGNORE_REVS_FILE = ".git-blame-ignore-revs"
 
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@")
 
@@ -94,9 +105,28 @@ def changed_old_lines(repo: str, parent: str, sha: str) -> dict[str, list[tuple[
     return ranges
 
 
-def blame_lines(repo: str, parent: str, path: str, spans: list[tuple[int, int]], max_lines: int):
+def ignore_revs(repo: str, commits: list[Commit]) -> set[str]:
+    """Commits that blame should look through: bulk-format commits by message, plus the repo's own
+    .git-blame-ignore-revs (read at HEAD). Only commits in `commits` are kept, so git never sees an unknown id."""
+    known = {c.sha for c in commits}
+    found = {c.sha for c in commits if FORMAT_COMMIT.search(c.subject)}
+    try:
+        text = git(repo, "show", f"HEAD:{IGNORE_REVS_FILE}")
+    except GitError:
+        text = ""
+    for line in text.splitlines():
+        tok = line.split("#", 1)[0].strip().lower()
+        if len(tok) == 40 and all(ch in "0123456789abcdef" for ch in tok) and tok in known:
+            found.add(tok)
+    return found
+
+
+def blame_lines(repo: str, parent: str, path: str, spans: list[tuple[int, int]], max_lines: int,
+                ignore_file: str | None = None):
     """(commit, line number in `parent`, line text) for each blamed line, or None if git can't blame the file."""
-    args = ["blame", "--porcelain", "-w"]
+    args = ["blame", "--porcelain", "-w"]  # -w: whitespace-only changes don't take over a line
+    if ignore_file:
+        args += ["--ignore-revs-file", ignore_file]
     total = 0
     for start, count in spans:
         count = min(count, max_lines - total)
@@ -159,6 +189,7 @@ class TraceResult:
     induced: dict[str, list[str]] = field(default_factory=dict)
     skipped: int = 0
     blame_failures: int = 0
+    format_shas: set = field(default_factory=set)  # bulk-format commits (blame looks through them)
     total_fixes: int = 0  # fix commits found in history (traced or not)
     window_start: object = None  # when only the newest fixes are traced, stats start after the newest untraced fix
 
@@ -179,6 +210,21 @@ def trace(repo: str, commits: list[Commit], max_fixes: int = 400, max_lines_per_
         # A commit that entered the history before an untraced fix may have been fixed by it. Leave those out
         # (stats start after the newest untraced fix) so every counted commit had the same chance to be caught.
         result.window_start = max(commit_time(c) for c in all_fixes[max_fixes:])
+    result.format_shas = ignore_revs(repo, commits)
+    tmp = None
+    if result.format_shas:
+        fd, tmp = tempfile.mkstemp(prefix="circadian-ignore-", suffix=".txt")
+        with os.fdopen(fd, "w") as fh:
+            fh.write("\n".join(sorted(result.format_shas)) + "\n")
+    try:
+        _trace_fixes(repo, fixes, known, result, max_lines_per_file, progress, pairs, tmp)
+    finally:
+        if tmp:
+            os.unlink(tmp)
+    return result
+
+
+def _trace_fixes(repo, fixes, known, result, max_lines_per_file, progress, pairs, ignore_file) -> None:
     for i, fix in enumerate(fixes):
         if progress:
             progress(i + 1, len(fixes))
@@ -190,7 +236,7 @@ def trace(repo: str, commits: list[Commit], max_fixes: int = 400, max_lines_per_
             continue
         result.fix_commits.append(fix.sha)
         for path, spans in ranges.items():
-            found = blame_lines(repo, parent, path, spans, max_lines_per_file)
+            found = blame_lines(repo, parent, path, spans, max_lines_per_file, ignore_file)
             if found is None:
                 result.blame_failures += 1
                 continue
@@ -201,4 +247,3 @@ def trace(repo: str, commits: list[Commit], max_fixes: int = 400, max_lines_per_
                 if pairs is not None:
                     pairs.append({"origin": origin, "fix": fix.sha, "path": path,
                                   "lines": sorted((n, t) for sha, n, t in found if sha == origin)})
-    return result

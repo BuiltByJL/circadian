@@ -51,17 +51,20 @@ def cmd_report(a: argparse.Namespace) -> int:
     if res.window_start is not None:
         commits = [c for c in commits if commit_time(c) > res.window_start]
     skip = untraceable(sizes)
-    everyone = build_profile(commits, res.induced, settle_days=a.settle_days, sizes=sizes, untraceable=skip)
+    everyone = build_profile(commits, res.induced, settle_days=a.settle_days, sizes=sizes, untraceable=skip,
+                             format_commits=res.format_shas)
     n_people = 5 if a.people is None else a.people
     top = Counter(c.email for c in commits).most_common(n_people)
     people = []
     for email, _ in top:
-        p = build_profile(commits, res.induced, who=email, email=email, settle_days=a.settle_days, untraceable=skip)
+        p = build_profile(commits, res.induced, who=email, email=email, settle_days=a.settle_days, untraceable=skip,
+                          format_commits=res.format_shas)
         if p.total >= MIN_COMMITS:
             people.append(p)
     meta = {"analysed": len(all_commits), "fixes": len(res.fix_commits), "total_fixes": res.total_fixes,
             "settle_days": a.settle_days, "blame_failures": res.blame_failures,
             "counted": everyone.total, "excluded_untraceable": everyone.excluded_untraceable, "excluded_bot": everyone.excluded_bot,
+            "excluded_format": everyone.excluded_format,
             "github_utc": sum(1 for c in commits if c.sha in everyone.kept_shas and github_utc(c))}
     if res.window_start is not None:
         meta["window_note"] = (f" (only the newest fixes, so stats cover commits since "
@@ -173,7 +176,7 @@ def cmd_audit(a: argparse.Namespace) -> int:
         kept_commits = [c for c in commits if commit_time(c) > res.window_start]
     # same exclusions as `report`: only commits the statistics counted can be an origin
     everyone = build_profile(kept_commits, res.induced, settle_days=a.settle_days, sizes=sizes,
-                             untraceable=untraceable(sizes))
+                             untraceable=untraceable(sizes), format_commits=res.format_shas)
     pairs = [p for p in pairs if p["origin"] in everyone.kept_shas]
     if not pairs:
         print("No traced pairs to audit.", file=sys.stderr)

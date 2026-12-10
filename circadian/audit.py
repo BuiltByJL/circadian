@@ -73,6 +73,7 @@ def build_sheet(repo: str, name: str, sample: list[dict], by_sha: dict[str, Comm
            "tick exactly one box with `[x]`. Mark \"real bug origin\" only if the origin plausibly introduced the bug "
            "the fix repairs. Mark \"not a bug origin\" if the fix is not a bug fix, or the origin only moved, renamed "
            "or reformatted the lines. Use \"can't tell\" freely. Then run `python3 -m circadian audit-score <this file>`.",
+           "Run `python3 -m circadian ...` commands from inside the circadian folder (the one that contains the `circadian` package).",
            ""]
     for i, p in enumerate(sample, 1):
         o, f = by_sha[p["origin"]], by_sha[p["fix"]]
