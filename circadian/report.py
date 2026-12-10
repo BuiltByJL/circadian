@@ -330,6 +330,7 @@ th{{color:var(--text-secondary);font-weight:500}} .n{{text-align:right;font-vari
 <h2>What this does and doesn't mean</h2>
 <div class=caveat>
 <p>A commit "later needed a fix" when a newer commit whose message looks like a bug fix changed lines it wrote (the SZZ method, Sliwerski, Zimmermann &amp; Zeller, 2005). That is a guess: some "fixes" aren't bugs, and some bugs are never fixed or never called a fix.</p>
+<p><b>How good is that guess?</b> We hand-checked 48 random traced links in Flask (read by an AI reviewer, not a person): about 1 in 3 was a real bug origin (35%, 95% range 23%-50%). The rest were mostly "fixes" that weren't bugs, or code that broke later for other reasons. So every number here is noisy. Check your own repo with <code>python3 -m circadian audit</code>.</p>
 <p>Six blocks are tested at once, so even with no real effect, about 1 time in 4 one block will look "riskier" or "safer" by chance. Treat a single flagged block as a lead to check, not a finding.</p>
 <p>This shows a pattern, not a cause. Late-night commits may differ in other ways (rushed deadlines, different people, bigger changes).</p>
 <p>The idea comes from Eyolfson, Tan &amp; Lam, "Do Time of Day and Developer Experience Affect Commit Bugginess?" (MSR 2011), which found midnight-4 AM commits buggier in the projects they studied. Your repo may differ, and that is what this tool checks.</p>
