@@ -6,7 +6,7 @@ Circadian reads a git repository's history. It traces every bug fix back to the 
 
 ![Circadian report on the Flask repository](docs/report-flask.png)
 
-*The real report for [pallets/flask](https://github.com/pallets/flask): 3,832 commits and 427 bug fixes traced. More on what it found [below](#what-it-found-on-a-real-repo-flask).*
+*The real report for [pallets/flask](https://github.com/pallets/flask): 3,832 commits and 365 bug fixes traced. More on what it found [below](#what-it-found-on-a-real-repo-flask).*
 
 ## Try it in 30 seconds
 
@@ -32,24 +32,39 @@ In 2011, Eyolfson, Tan and Lam studied the Linux kernel and PostgreSQL. They fou
 
 ## What it found on a real repo (Flask)
 
-Run on Dec 9, 2026, on Flask at commit `49943b5a`, with `--max-fixes 100000 --anon` so every fix commit is traced (Circadian commit `bcd282c`). Of 3,832 commits, 1,405 touched only docs, lock or data files and 150 came from bots. Those can never be traced as needing a fix, so they are left out. That leaves 2,277 commits.
+Run on Dec 9, 2026, on Flask at commit `49943b5a`, with `--max-fixes 100000 --anon` so every fix commit is traced (Circadian commit `fb3b902`). Of 3,832 commits, 1,515 touched only docs, lock or data files, 150 came from bots and 10 were bulk reformats. Those can never be traced as needing a fix, so they are left out. That leaves 2,157 commits, and 365 fix commits were traced.
 
 | Time of day | Commits | Later needed a fix | 95% range | Size alone predicts | Who alone predicts | Verdict |
 |---|---:|---:|---:|---:|---:|---|
-| Midnight-4 AM | 183 | 14% | 9.9%-20% | 13% | 15% | not clearly different |
-| 4-8 AM | 122 | 5.7% | 2.8%-11% | 14% | 10.0% | **safer than usual** |
-| 8 AM-noon | 488 | 12% | 9.1%-15% | 13% | 11% | not clearly different |
-| Noon-4 PM | 664 | 13% | 11%-16% | 13% | 12% | not clearly different |
-| 4-8 PM | 477 | 14% | 11%-17% | 12% | 13% | not clearly different |
-| 8 PM-midnight | 343 | 13% | 9.7%-17% | 12% | 13% | not clearly different |
-| **All** | **2,277** | **13%** | | | | |
+| Midnight-4 AM | 171 | 15% | 10%-21% | 13% | 16% | not clearly different |
+| 4-8 AM | 120 | 6.7% | 3.4%-13% | 14% | 10% | **safer than usual** |
+| 8 AM-noon | 466 | 12% | 9.0%-15% | 14% | 12% | not clearly different |
+| Noon-4 PM | 632 | 14% | 11%-17% | 13% | 13% | not clearly different |
+| 4-8 PM | 447 | 14% | 11%-18% | 13% | 14% | not clearly different |
+| 8 PM-midnight | 321 | 15% | 12%-20% | 13% | 13% | not clearly different |
+| **All** | **2,157** | **13%** | | | | |
 
 - **The 2011 midnight effect did not show up in Flask.** Circadian says that plainly instead of drawing a scary chart.
-- 4-8 AM comes out safer. Commit size doesn't explain it: size alone predicts 14%. *Who* commits then explains part of it: those authors' own averages in the other hours predict 10.0%.
-- One single hour, **5-6 PM**, stands out: 29 of 122 commits (24%) later needed a fix. It still clears the average after allowing for 24 hours compared at once. Its 4-hour block doesn't, so this is a lead to check, not a law.
+- 4-8 AM comes out safer. Commit size doesn't explain it: size alone predicts 14%. *Who* commits then explains part of it: those authors' own averages in the other hours predict 10%.
+- One single hour, **5-6 PM**, stands out: 27 of 116 commits (23%) later needed a fix. It still clears the average after allowing for 24 hours compared at once. Its 4-hour block doesn't, so this is a lead to check, not a law.
 - Six blocks are tested at once, so one can be flagged by chance about 1 time in 4. Treat the 4-8 AM result as a lead, not a finding.
+- These results held across three versions of the tracer (below): no riskier block, 4-8 AM safer, 5-6 PM a lead.
 
-The report shown above came from `--anon`, so it shows no names. Tracing all of it took about 30 seconds on a Mac.
+The report shown above came from `--anon`, so it shows no names. Tracing all of it took about 17 seconds on a Mac.
+
+## How accurate is the tracer?
+
+Every number above rests on the tracer's guess that "this fix repaired lines that commit wrote". So we checked that guess by hand. `circadian audit` picks random traced pairs (one per fix, fixed seed), and a reader opens each pair and marks it: real bug origin, not one, or can't tell.
+
+| Tracer version | Pairs checked | Real bug origin | 95% range |
+|---|---:|---:|---:|
+| v1 (first build) | 46 | 24% | 14%-38% |
+| v2 (skip changelogs, ignore whitespace and bulk reformats) | 48 | 42% | 29%-56% |
+| **v3 (final: also follow code moved between files)** | **48** | **35%** | **23%-50%** |
+
+**About 1 in 3 traced links is a real bug origin.** The v3 number is the one we report. We decided before running it that v3 was the last tracer change and its check would be reported whatever it said. The v2 and v3 ranges overlap, so the drop from 42% to 35% may be chance. The rest are mostly "fixes" that weren't really bugs, or code that broke later for other reasons.
+
+Honest limits of this check: the pairs were read by Claude, an AI reader, not a human, and only one reader. Close calls could move the v3 number between about 31% and 42%. Plain SZZ tracers are known to be noisy, so treat every rate in this README as a rough signal. You can run the same check on your own repo: `python3 -m circadian audit /path/to/repo`, then `audit-score`.
 
 ## How it works
 
