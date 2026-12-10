@@ -75,7 +75,30 @@ The **receipts** section lists real commit pairs: a commit, and the fix that lat
 | `demo [--open] [-o out.html]` | One-command tour on a synthetic repo with a planted pattern. |
 | `report [repo] [-o out.html] [--since 2020-01-01] [--max-fixes 400] [--settle-days 30] [--people 5] [--anon] [--json out.json]` | Analyse a repo and write the HTML report. Also saves the profile in `.git/`. |
 | `check [repo] [--hour H] [--strict] [-v]` | Warn if now (or hour H) is a risky hour. The hook calls this. |
+| `replicate A.json B.json -o study.html [--json study.json] [--pilot p.json ...] [--prereg prereg.md] [--title "..."]` | Pool several `report --json` files into one study page. See below. |
 | `install-hook [repo] [--strict] [--force]` | Add the pre-commit nudge. Never overwrites an existing hook unless you pass `--force`. |
+
+## Re-testing the 2011 claim on many repos
+
+One repo can't settle a claim. `replicate` pools the saved numbers from many repos:
+
+```bash
+python3 -m circadian report /path/to/repo1 --anon --json repo1.json
+python3 -m circadian report /path/to/repo2 --anon --json repo2.json
+python3 -m circadian replicate repo1.json repo2.json -o study.html --json study.json \
+    --prereg prereg.md --title "Midnight-4 AM, many repos" --pilot pilot.json
+```
+
+Two windows are fixed in advance: **primary** = midnight-4 AM (hours 0-3) and **secondary** = 8 AM-noon (hours 8-11). Each repo's window is compared with that same repo's other hours. `--pilot` files are shown in their own table and never pooled. `--prereg` pastes your pre-registration text into the page word for word. `--json` writes every per-repo and pooled number.
+
+What the columns mean:
+
+- **Commits**: all settled commits in the repo. **Window commits**: those written in the window.
+- **Window rate** and **Other-hours rate**: the share of commits that later needed a fix, inside the window and in all other hours.
+- **Rate ratio [95% range]**: window rate divided by other-hours rate. 1 means no difference; above 1 means the window is riskier. If a count is 0 or 100%, half a commit is added to each count first and the row says "corrected".
+- **Verdict**: *riskier* if the whole range is above 1, *safer* if it is below 1, otherwise *not clearly different*. A repo with fewer than 20 window commits says "too little data": it is shown but left out of the pool.
+
+The pool needs at least 2 eligible repos, else the page says "not enough repos to pool". The headline uses the random-effects result, which lets each repo have its own true ratio. The fixed-effect result is shown beside it. **Q** and **I²** say how much the repos disagree beyond chance (I² of 0% means they agree about as much as chance allows). The forest plot has one row per pooled repo and a diamond for the pooled random-effects result.
 
 ## Limits (read these)
 
@@ -93,7 +116,7 @@ The **receipts** section lists real commit pairs: a commit, and the fix that lat
 python3 -m unittest discover -s tests -t .
 ```
 
-The tests build small throwaway git repos with exact commit times. For example, they check that a bug written at 2 AM and fixed at noon is blamed on the 2 AM commit. They check that filenames with spaces, quotes and accents are traced, that a broken profile never blocks a commit, and that a fake night effect caused by commit size, or by one careless night owl, is caught (33 tests).
+The tests build small throwaway git repos with exact commit times. For example, they check that a bug written at 2 AM and fixed at noon is blamed on the 2 AM commit. They check that filenames with spaces, quotes and accents are traced, that a broken profile never blocks a commit, and that a fake night effect caused by commit size, or by one careless night owl, is caught (33 tests for the report and the nudge, plus tests for `--anon` and `replicate`).
 
 ## Credits and AI use
 

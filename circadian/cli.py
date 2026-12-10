@@ -92,6 +92,53 @@ def cmd_report(a: argparse.Namespace) -> int:
     return 0
 
 
+def _load_report(path: str) -> dict:
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise ValueError(f"cannot read {path}: {e}") from e
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} is not a circadian report JSON")
+    return data
+
+
+def cmd_replicate(a: argparse.Namespace) -> int:
+    from .meta import analyse_repo, study
+    from .study import render_study
+
+    def load(paths):
+        out = []
+        for p in paths:
+            data = _load_report(p)
+            try:
+                out.append(analyse_repo(data, data.get("repo") or Path(p).stem))
+            except ValueError as e:
+                raise ValueError(f"{p}: {e}") from e
+        return out
+
+    try:
+        repos, pilots = load(a.inputs), load(a.pilot or [])
+        prereg = Path(a.prereg).read_text(encoding="utf-8") if a.prereg else None
+    except (ValueError, OSError) as e:
+        print(f"circadian replicate: {e}", file=sys.stderr)
+        return 2
+    result = study(repos, pilots)
+    Path(a.output).write_text(render_study(result, a.title, prereg), encoding="utf-8")
+    if a.json:
+        Path(a.json).write_text(json.dumps(result, indent=1, allow_nan=False), encoding="utf-8")
+    print(f"Study written: {Path(a.output).resolve()}", file=sys.stderr)
+    for key in ("primary", "secondary"):
+        w = result["windows"][key]
+        pooled = w["pooled"]
+        if pooled["pooled"]:
+            d = pooled["random"]
+            line = f"{d['rr']:.2f} [{d['low']:.2f}, {d['high']:.2f}] over {pooled['n_repos']} repos (random effects)"
+        else:
+            line = "not enough repos to pool"
+        print(f"  {key} ({w['name']}): {line}")
+    return 0
+
+
 def pick_examples(commits, induced, profile: Profile, n: int = 3) -> list[dict]:
     """Real fix-inducing commits from the flagged block (or midnight-4 AM, the block the 2011 paper is about)."""
     flagged = [b for b in profile.blocks if b.verdict(profile.baseline, MIN_COMMITS) == "riskier than usual"]
@@ -238,6 +285,15 @@ def main(argv: list[str] | None = None) -> int:
     h.add_argument("--strict", action="store_true")
     h.add_argument("--force", action="store_true", help="replace an existing pre-commit hook")
     h.set_defaults(fn=cmd_install_hook)
+
+    p = sub.add_parser("replicate", help="pool several `report --json` files into one study page")
+    p.add_argument("inputs", nargs="+", help="JSON files written by `report --json`")
+    p.add_argument("-o", "--output", required=True, help="where to write the HTML")
+    p.add_argument("--json", help="also write every per-repo and pooled number to this JSON file")
+    p.add_argument("--pilot", nargs="+", action="extend", help="pilot report JSONs: shown, never pooled (put last)")
+    p.add_argument("--prereg", help="text file with the pre-registration, shown word for word")
+    p.add_argument("--title", default="Circadian replication study")
+    p.set_defaults(fn=cmd_replicate)
 
     d = sub.add_parser("demo", help="one-command tour on a SYNTHETIC repo (planted pattern, ~5 seconds)")
     d.add_argument("-o", "--output", help="where to write the HTML (default circadian-demo-SYNTHETIC.html)")
