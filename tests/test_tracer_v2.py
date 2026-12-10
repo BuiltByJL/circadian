@@ -20,7 +20,7 @@ def c(subject: str) -> Commit:
 class ChangelogFilesAreSkipped(unittest.TestCase):
     def test_names(self):
         for name in ("CHANGES", "CHANGES.rst", "CHANGELOG", "docs/History.txt", "NEWS", "pkg/news.md", "AUTHORS",
-                     "CONTRIBUTORS", "RELEASE_NOTES.md", "changes", "src/Changelog.old"):
+                     "CONTRIBUTORS", "RELEASE_NOTES.md", "changes"):
             self.assertTrue(SKIP_PATH.search(name), name)
         for name in ("src/app.py", "tests/test_changes_view.py", "exchanges.py", "src/flask/helpers.py"):
             self.assertFalse(SKIP_PATH.search(name), name)
@@ -123,3 +123,17 @@ class BulkFormatCommits(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NarrowerSkips(unittest.TestCase):
+    """Source files named like changelogs are still traced; 'comment' in a real bug fix keeps it a fix."""
+
+    def test_source_files_not_skipped(self):
+        from circadian.szz import SKIP_PATH
+        for name in ("src/history.py", "news.py", "app/authors_view.py", "changes_view.py"):
+            self.assertFalse(SKIP_PATH.search(name), name)
+
+    def test_comment_bugs_still_fixes(self):
+        from circadian.szz import NOT_A_BUG
+        for msg in ("Fix comment parsing crash", "fix crash in comment handling"):
+            self.assertFalse(NOT_A_BUG.search(msg), msg)

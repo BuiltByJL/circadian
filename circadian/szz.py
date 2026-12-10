@@ -29,7 +29,7 @@ FIX_PATTERN = re.compile(
 NOT_A_BUG = re.compile(
     r"\b(typos?|spelling|whitespace|lint(ing)?|format(ting)?|style|readme|docs?|documentation|pre-commit|auto-?fix(es)?|"
     r"bump|dependabot|changelog|typing|type[- ]hints?|type[- ]annotations?|mypy|pyright|deprecat\w*|wording|grammar|"
-    r"comments?|docstrings?)\b|\[pre-commit\.ci\]",
+    r"docstrings?|(in|typos?|wording|fix(e[sd])?|update[sd]?|clarify|clean ?up)( the| a)? (code )?comments?(?=\s*($|[.,:;)!]|about\b|in\b|for\b|on\b)))|\[pre-commit\.ci\]",
     re.IGNORECASE,
 )
 BOT = re.compile(r"\[bot\]|pre-commit-ci|dependabot|renovate", re.IGNORECASE)
@@ -38,7 +38,7 @@ BOT = re.compile(r"\[bot\]|pre-commit-ci|dependabot|renovate", re.IGNORECASE)
 SKIP_PATH = re.compile(
     r"(\.(md|rst|txt|lock|json|ya?ml|toml|csv|svg|png|jpe?g|gif|ico|pdf)$)|(^|/)(docs?|changelog|vendor|node_modules)/"
     # changelog-type files, with or without an extension: CHANGES, CHANGELOG.rst, HISTORY.txt, NEWS, AUTHORS ...
-    r"|(^|/)(changes|changelog|history|news|authors|contributors|release_notes)[^/]*$",
+    r"|(^|/)(changes|changelog|history|news|authors|contributors|release_notes)(\.(md|rst|txt|adoc))?$",
     re.IGNORECASE,
 )
 
