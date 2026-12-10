@@ -180,7 +180,7 @@ def build_profile(commits: list[Commit], induced: dict[str, list[str]], who: str
             kept.append(c)
     bands, who_rate = {}, {}
     for bi, (lo, hi) in enumerate(BLOCKS):
-        rest = kept
+        rest = [c for c in kept if not lo <= c.hour < hi]
         bands[bi] = size_band_rates(rest, induced, sizes) if sizes else None
         who_rate[bi] = author_rates(rest, induced) if not email else None
     for c in kept:

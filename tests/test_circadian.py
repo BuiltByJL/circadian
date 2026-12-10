@@ -36,7 +36,28 @@ class FixDetection(unittest.TestCase):
 
 class SizeAdjustment(unittest.TestCase):
     def test_size_explains_a_fake_night_effect(self):
-        """Night commits are all big; big commits need fixes more. Size should predict the night rate."""
+        """Night commits are mostly big; big commits need fixes more, whatever the hour.
+
+        Size rates are learned with the night block left out, from daytime big commits: they predict the night rate.
+        """
+        from circadian.stats import build_profile
+        commits, induced, sizes = [], {}, {}
+        for i in range(600):
+            night = i % 3 == 0
+            big = (i % 5 != 0) if night else (i % 10 == 1)
+            sha = f"{i:040x}"
+            when = datetime(2024, 1, 1 + i % 28, 2 if night else 14, tzinfo=timezone.utc)
+            commits.append(Commit(sha, ("0" * 40,), "x", "x@y", when, "change"))
+            sizes[sha] = 500 if big else (5 if i % 2 else 50)
+            if (big and (i // 3) % 2 == 0) or (not big and i % 20 == 3):  # fix chance depends on size only
+                induced[sha] = ["f"]
+        p = build_profile(commits, induced, settle_days=0, now=FAR_FUTURE, sizes=sizes)
+        night = p.blocks[0]
+        self.assertGreater(night.rate, p.baseline)
+        self.assertAlmostEqual(night.size_ratio, 1.0, delta=0.2)
+
+    def test_size_rates_leave_the_judged_block_out(self):
+        """Only night commits are big, and only they fail: size must NOT get credit for explaining the night."""
         from circadian.stats import build_profile
         commits, induced, sizes = [], {}, {}
         for i in range(300):
@@ -44,13 +65,12 @@ class SizeAdjustment(unittest.TestCase):
             sha = f"{i:040x}"
             when = datetime(2024, 1, 1 + i % 28, 2 if night else 14, tzinfo=timezone.utc)
             commits.append(Commit(sha, ("0" * 40,), "x", "x@y", when, "change"))
-            sizes[sha] = 500 if night else (5 if i % 3 == 1 else 50)
-            if (night and i % 2 == 0) or (not night and i % 10 == 0):
+            sizes[sha] = 500 if night else 20 + i % 7
+            if night and i % 2 == 0:
                 induced[sha] = ["f"]
-        p = build_profile(commits, induced, settle_days=0, now=FAR_FUTURE, sizes=sizes)
-        night = p.blocks[0]
-        self.assertAlmostEqual(night.size_ratio, 1.0, places=6)
-        self.assertGreater(night.rate, p.baseline)
+        night = build_profile(commits, induced, settle_days=0, now=FAR_FUTURE, sizes=sizes).blocks[0]
+        self.assertGreater(night.rate, 0.2)
+        self.assertLess(night.expected / night.commits, 0.05)  # was ~= the night rate before leave-one-block-out
 
 
 class Wilson(unittest.TestCase):
@@ -309,9 +329,32 @@ class Check(unittest.TestCase):
 class JudgeGaps(unittest.TestCase):
     """Added after the Dec 9 judge simulation."""
 
+    def _two_authors(self, night_author_day_rate=None):
+        """A careless author does most commits at 2 AM (some by day); a careful one mostly by day."""
+        commits, induced = [], {}
+        for who in ("night@x", "day@x"):
+            for j in range(200):
+                odd_hour = j % 7 == 0
+                at_night = odd_hour != (who == "night@x") if who == "day@x" else not odd_hour
+                sha = f"{len(commits):040x}"
+                when = datetime(2020, 1, 1 + j % 28, 2 if at_night else 14, tzinfo=timezone.utc)
+                commits.append(Commit(sha, ("0" * 40,), "x", who, when, "work"))
+                if (who == "night@x" and j % 10 < 4) or (who == "day@x" and j % 20 == 1):
+                    induced[sha] = ["f"]
+        return commits, induced
+
     def test_who_explains_a_fake_night_effect(self):
         from circadian.report import who_note
-        # one careless author commits only at night, a careful one only by day: the people, not the hour
+        # the careless author's own daytime commits fail just as often, so the people, not the hour, explain it
+        commits, induced = self._two_authors()
+        p = build_profile(commits, induced, settle_days=0, now=FAR_FUTURE)
+        late = p.blocks[0]
+        self.assertGreater(late.rate, p.baseline)
+        self.assertAlmostEqual(late.expected_who / late.commits, late.rate, delta=0.05)
+        self.assertIn("who made them, not the hour, may explain most", who_note(late, p.baseline))
+
+    def test_who_rates_leave_the_judged_block_out(self):
+        """An author who ONLY commits at night has no daytime record, so 'who' cannot explain away the night."""
         commits, induced = [], {}
         for i in range(200):
             night = i % 2 == 0
@@ -320,10 +363,8 @@ class JudgeGaps(unittest.TestCase):
             commits.append(Commit(sha, ("0" * 40,), "x", "night@x" if night else "day@x", when, "work"))
             if (night and i % 10 < 4) or (not night and i % 20 == 1):
                 induced[sha] = ["f"]
-        p = build_profile(commits, induced, settle_days=0, now=FAR_FUTURE)
-        late = p.blocks[0]
-        self.assertAlmostEqual(late.expected_who / late.commits, late.rate)
-        self.assertIn("who made them, not the hour, may explain most", who_note(late, p.baseline))
+        late = build_profile(commits, induced, settle_days=0, now=FAR_FUTURE).blocks[0]
+        self.assertLess(late.expected_who / late.commits, 0.1)
 
     def test_tallest_hour_is_judged_against_24_tests(self):
         from circadian.report import hour_note
