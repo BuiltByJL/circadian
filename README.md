@@ -32,24 +32,24 @@ In 2011, Eyolfson, Tan and Lam studied the Linux kernel and PostgreSQL. They fou
 
 ## What it found on a real repo (Flask)
 
-Run on Dec 9, 2026, on Flask at commit `49943b5a`, with `--max-fixes 100000 --anon` so every fix commit is traced.
+Run on Dec 9, 2026, on Flask at commit `49943b5a`, with `--max-fixes 100000 --anon` so every fix commit is traced (Circadian commit `bcd282c`). Of 3,832 commits, 1,405 touched only docs, lock or data files and 150 came from bots. Those can never be traced as needing a fix, so they are left out. That leaves 2,277 commits.
 
 | Time of day | Commits | Later needed a fix | 95% range | Size alone predicts | Who alone predicts | Verdict |
 |---|---:|---:|---:|---:|---:|---|
-| Midnight-4 AM | 323 | 8.0% | 5.6%-11.5% | 6.9% | 8.9% | not clearly different |
-| 4-8 AM | 207 | 3.4% | 1.6%-6.8% | 7.9% | 5.4% | **safer than usual** |
-| 8 AM-noon | 845 | 6.7% | 5.2%-8.6% | 7.4% | 6.6% | not clearly different |
-| Noon-4 PM | 1,058 | 8.4% | 6.9%-10.2% | 8.0% | 8.0% | not clearly different |
-| 4-8 PM | 812 | 8.3% | 6.5%-10.3% | 7.4% | 7.9% | not clearly different |
-| 8 PM-midnight | 587 | 7.5% | 5.6%-9.9% | 7.4% | 7.7% | not clearly different |
-| **All** | **3,832** | **7.6%** | | | | |
+| Midnight-4 AM | 183 | 14% | 9.9%-20% | 13% | 15% | not clearly different |
+| 4-8 AM | 122 | 5.7% | 2.8%-11% | 14% | 10.0% | **safer than usual** |
+| 8 AM-noon | 488 | 12% | 9.1%-15% | 13% | 11% | not clearly different |
+| Noon-4 PM | 664 | 13% | 11%-16% | 13% | 12% | not clearly different |
+| 4-8 PM | 477 | 14% | 11%-17% | 12% | 13% | not clearly different |
+| 8 PM-midnight | 343 | 13% | 9.7%-17% | 12% | 13% | not clearly different |
+| **All** | **2,277** | **13%** | | | | |
 
 - **The 2011 midnight effect did not show up in Flask.** Circadian says that plainly instead of drawing a scary chart.
-- 4-8 AM comes out safer. Commit size doesn't explain it: size alone predicts 7.9%. *Who* commits then explains about half of it: those authors' own averages predict 5.4%.
-- One single hour, **5-6 PM**, stands out: 29 of 204 commits (14%) later needed a fix. It still clears the average after allowing for 24 hours compared at once. Its 4-hour block doesn't, so this is a lead to check, not a law.
+- 4-8 AM comes out safer. Commit size doesn't explain it: size alone predicts 14%. *Who* commits then explains part of it: those authors' own averages in the other hours predict 10.0%.
+- One single hour, **5-6 PM**, stands out: 29 of 122 commits (24%) later needed a fix. It still clears the average after allowing for 24 hours compared at once. Its 4-hour block doesn't, so this is a lead to check, not a law.
 - Six blocks are tested at once, so one can be flagged by chance about 1 time in 4. Treat the 4-8 AM result as a lead, not a finding.
 
-The report shown above came from `--anon`, so it shows no names. Tracing all of it took about 20 seconds on a Mac (19-23 s across our runs).
+The report shown above came from `--anon`, so it shows no names. Tracing all of it took about 30 seconds on a Mac.
 
 ## How it works
 
