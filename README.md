@@ -68,7 +68,12 @@ Honest limits of this check: the pairs were read by Claude, an AI reader, not a 
 
 ## Did the 2011 midnight effect hold up? A pre-registered re-test on 9 repos
 
-Flask is one repo. So we wrote the rules down first (Dec 9, 11:20 PM), before cloning anything: PostgreSQL (one of the two 2011 projects) plus the 8 most-starred Python repos that are 5+ years old, are mostly `.py` files, and aren't lists, tutorials or forks. Same settings for every repo (`report --max-fixes 400 --anon --json`), no per-repo tuning, and no repo dropped after its result. Five picks failed the "mostly `.py`" rule after cloning (sherlock, fastapi, pytorch, PaddleOCR, django) and were replaced by the next ones down the list. Each skip was logged before any report ran.
+Flask is one repo. So we wrote the rules down first (Dec 9, about 11:20 PM, in our own notes; there is no outside timestamp), before cloning anything: PostgreSQL (one of the two 2011 projects) plus the 8 most-starred Python repos that are 5+ years old, are mostly `.py` files, and aren't lists, tutorials or forks. Same settings for every repo (`report --max-fixes 400 --anon --json`), no per-repo tuning, and no repo dropped after its result. Five picks failed the "mostly `.py`" rule after cloning (sherlock, fastapi, pytorch, PaddleOCR, django) and were replaced by the next ones down the list. Each skip was logged before any report ran.
+
+**What changed after the rules were first written (all before any result):**
+- The "5+ years old" and "no forks" parts were an amendment. We added them after reading the GitHub star list (names, stars, dates only), because the plain list was mostly new AI-agent projects with short histories.
+- The tracer changed twice after the rules (v2 and v3, see the accuracy section above). Both changes were made on Flask, before any re-test repo ran, and applied to every repo the same way.
+- The "at least 20 midnight commits to be pooled" cutoff was not in the written rules. We set it when pooling.
 
 ![Forest plot of the 9-repo re-test](docs/replication-forest.png)
 
@@ -80,11 +85,11 @@ Flask is one repo. So we wrote the rules down first (Dec 9, 11:20 PM), before cl
 | Random effects (lets each repo differ) | 0.99 | 0.77-1.26 | not clearly different |
 | Secondary: 8 AM-noon vs other hours (9 repos) | 0.95 | 0.85-1.06 | not clearly different |
 
-A rate ratio of 1 means "no difference". Flask, the pilot, kept out of the pool, gives 1.11 (0.76-1.62).
+A rate ratio of 1 means "no difference". The fixed-effect pool is the one we wrote down first, so it is the main number here. The forest plot and the `replicate` page lead with random effects (0.99) because the repos disagree more than chance (I² = 53%); both say the same thing. Flask, the pilot, kept out of the pool, gives 1.11 (0.76-1.62).
 
 - **One repo goes the other way:** tensorflow/models, 1.63 (1.14-2.33). With 9 repos tested, one can come out "riskier" by chance. Its tracer accuracy was also the lowest we measured (below).
-- **PostgreSQL, the 2011 repo, had too little data.** The fixed `--max-fixes 400` covers only its newest ~1,255 commits, and just 19 of those were made midnight-4 AM. A full-history PostgreSQL run would be a new, not pre-registered test, so we didn't swap it in.
-- The repos disagree more than chance alone would explain (I² = 53%). The full page, with every per-repo number and the pre-registration word for word, is made by `replicate`.
+- **PostgreSQL, the 2011 repo, had too little data.** The fixed `--max-fixes 400` covers only its newest ~1,255 commits, and just 19 of those were made midnight-4 AM. The same cap means three repos cover only recent months: PostgreSQL since Aug 2026, transformers since Sep 2026, home-assistant since Oct 2026. Those commits have had little time to be fixed. A full-history PostgreSQL run would be a new, not pre-registered test, so we didn't swap it in.
+- The repos disagree more than chance alone would explain (I² = 53%). The full page, with every per-repo number and the pre-registration word for word, is made by `replicate` from the per-repo JSON files (not in this repo yet).
 
 **Tracer accuracy on these repos** (extra check, added after the results; 20 random pairs each, seed 2029, read by Claude, an AI reader):
 
@@ -165,7 +170,7 @@ Each pair shows the origin and the fix (id, subject, date), the file, the lines 
 - **A pattern, not a cause.** Late-night commits can differ in other ways too, such as deadline rushes. The size and "who" checks cover two of those, not all of them.
 - **SZZ is a heuristic.** Some "fix" commits aren't bug fixes. Some bugs are never fixed, or never called a fix. Blame can point at a commit that only moved a line. `-w` ignores whitespace-only changes. Fixes that only rename or delete a file don't blame anything.
 - **Time zones are only as good as the author's clock.** A commit made on a server set to UTC records UTC.
-- **Rebases and squashes rewrite times.** Repos that squash every pull request show merge times, not writing times.
+- **Rebases and squashes rewrite times.** Repos that squash every pull request show merge times, not writing times. In the re-test, 402 transformers commits and 214 home-assistant commits carry GitHub's own clock (+0000), so their hour may not be the author's.
 - **Speed:** by default only the newest 400 fix commits are traced. When some are left out, the stats cover only commits since the oldest traced fix, so old and new commits get a fair chance. Use `--max-fixes 100000` to trace everything.
 - Files git can't blame are counted and shown in the report, never silently dropped. Shallow and partial clones can't be traced fully.
 - **People:** use `--anon` before you share a report. A per-person bug rate is easy to misread as a judgement of that person.
