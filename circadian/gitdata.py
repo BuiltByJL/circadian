@@ -7,9 +7,6 @@ import subprocess
 from dataclasses import dataclass
 from datetime import datetime
 
-FIELD = "\x1f"  # unit separator, never appears in commit metadata
-RECORD = "\x1e"  # record separator
-
 
 class GitError(RuntimeError):
     pass
@@ -20,13 +17,12 @@ def git(repo: str, *args: str) -> str:
     proc = subprocess.run(
         ["git", "-C", repo, *args],
         capture_output=True,
-        text=True,
-        errors="replace",
         env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "LC_ALL": "C"},
     )
     if proc.returncode != 0:
-        raise GitError(f"git {' '.join(args[:3])} failed: {proc.stderr.strip()[:300]}")
-    return proc.stdout
+        error = proc.stderr.decode("utf-8", "replace").strip()
+        raise GitError(f"git {' '.join(args[:3])} failed: {error[:300]}")
+    return proc.stdout.decode("utf-8", "replace")
 
 
 @dataclass(frozen=True)
@@ -50,30 +46,34 @@ class Commit:
         return self.when.weekday()
 
 
+def parse_iso(text: str) -> datetime:
+    """Parse git's strict ISO date. Git writes UTC as "Z", which Python before 3.11 can't read."""
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    return datetime.fromisoformat(text)
+
+
 def read_commits(repo: str, since: str | None = None, max_count: int | None = None) -> list[Commit]:
     """All non-merge commits, newest first."""
-    fmt = FIELD.join(["%H", "%P", "%an", "%ae", "%aI", "%s", "%cI", "%ce"]) + RECORD
-    args = ["log", "--no-merges", f"--format={fmt}"]
+    fmt = "%x00".join(["%H", "%P", "%an", "%ae", "%aI", "%s", "%cI", "%ce"])
+    args = ["log", "-z", "--no-show-signature", "--no-merges", f"--format={fmt}"]
     if since:
-        args.append(f"--since={since}")
+        # A backdated commit must not stop traversal before a newer ancestor.
+        args.append(f"--since-as-filter={since}")
     if max_count:
         args.append(f"--max-count={max_count}")
     out = git(repo, *args)
     commits = []
-    for rec in out.split(RECORD):
-        rec = rec.strip("\n")
-        if not rec:
-            continue
-        parts = rec.split(FIELD)
-        if len(parts) != 8:
-            continue
+    fields = out.split("\0")
+    for i in range(0, len(fields) - 7, 8):
+        parts = fields[i:i + 8]
         sha, parents, author, email, iso, subject, citso, cemail = parts
         try:
-            when = datetime.fromisoformat(iso)
+            when = parse_iso(iso)
         except ValueError:
             continue  # git allows impossible offsets like +2500; skip those commits
         try:
-            committed = datetime.fromisoformat(citso)
+            committed = parse_iso(citso)
         except ValueError:
             committed = None
         commits.append(

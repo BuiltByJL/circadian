@@ -13,7 +13,7 @@ from statistics import NormalDist
 Z = NormalDist().inv_cdf(0.975)  # 1.95996..., for a 95% range
 MIN_WINDOW_COMMITS = 20
 
-# Pre-registered windows: fixed before any repo was looked at. Hours are the author's local hour, 0-23.
+# Study windows use recorded author hours, 0-23.
 WINDOWS = {
     "primary": {"name": "midnight-4 AM", "hours": (0, 1, 2, 3)},
     "secondary": {"name": "8 AM-noon", "hours": (8, 9, 10, 11)},
@@ -25,9 +25,9 @@ def rate_ratio(k_w: float, n_w: float, k_r: float, n_r: float) -> dict | None:
 
     The 95% range comes from log RR with SE = sqrt(1/kW - 1/nW + 1/kR - 1/nR).
     If kW or kR is 0 or equals its n, add 0.5 to each k and 1 to each n first, and flag `corrected`.
-    Returns None when either side has no commits at all.
+    Returns None when either side is empty or neither side has events.
     """
-    if n_w <= 0 or n_r <= 0:
+    if n_w <= 0 or n_r <= 0 or k_w == k_r == 0:
         return None
     corrected = k_w in (0, n_w) or k_r in (0, n_r)
     if corrected:
@@ -44,6 +44,18 @@ def verdict(low: float, high: float) -> str:
     if high < 1:
         return "safer"
     return "not clearly different"
+
+
+def validate_hours(hours: list[dict], total: int) -> None:
+    labels = {f"{hour:02d}:00" for hour in range(24)}
+    if len(hours) != 24 or {h["label"] for h in hours} != labels:
+        raise ValueError("expected 24 hourly entries labelled 00:00 to 23:00")
+    for h in hours:
+        n, k = h["commits"], h["needed_fix"]
+        if type(n) is not int or type(k) is not int or not 0 <= k <= n:
+            raise ValueError("invalid hourly counts")
+    if type(total) is not int or total != sum(h["commits"] for h in hours):
+        raise ValueError("inconsistent commit total")
 
 
 def window_counts(hours: list[dict], window_hours) -> tuple[int, int, int, int]:
@@ -69,6 +81,8 @@ def repo_window(hours: list[dict], window_hours) -> dict:
         row.update(est)
     if n_w < MIN_WINDOW_COMMITS:
         row.update(eligible=False, verdict="too little data")
+    elif n_r and k_w == k_r == 0:
+        row.update(eligible=False, verdict="no traced fixes to compare")
     elif est is None:
         row.update(eligible=False, verdict="no other hours to compare")
     else:
@@ -83,17 +97,17 @@ def pool(rows: list[dict]) -> dict:
         return {"pooled": False, "n_repos": len(use), "note": "not enough repos to pool"}
     y = [r["log_rr"] for r in use]
     w = [1 / r["se"] ** 2 for r in use]
-    sw = sum(w)
-    fe = sum(wi * yi for wi, yi in zip(w, y)) / sw
+    sw = math.fsum(w)
+    fe = math.fsum(wi * yi for wi, yi in zip(w, y)) / sw
     fe_se = 1 / math.sqrt(sw)
-    q = sum(wi * (yi - fe) ** 2 for wi, yi in zip(w, y))
+    q = math.fsum(wi * (yi - fe) ** 2 for wi, yi in zip(w, y))
     df = len(use) - 1
     i2 = max(0.0, (q - df) / q) * 100 if q > 0 else 0.0
-    c = sw - sum(wi * wi for wi in w) / sw
+    c = sw - math.fsum(wi * wi for wi in w) / sw
     tau2 = max(0.0, (q - df) / c) if c > 0 else 0.0
     w_re = [1 / (1 / wi + tau2) for wi in w]
-    sw_re = sum(w_re)
-    re = sum(wi * yi for wi, yi in zip(w_re, y)) / sw_re
+    sw_re = math.fsum(w_re)
+    re = math.fsum(wi * yi for wi, yi in zip(w_re, y)) / sw_re
     re_se = 1 / math.sqrt(sw_re)
 
     def pack(mu: float, se: float) -> dict:
@@ -109,7 +123,15 @@ def analyse_repo(data: dict, name: str | None = None) -> dict:
     try:
         everyone = data["everyone"]
         hours = everyone["hours"]
-        out = {"repo": str(name or data.get("repo") or "repo"), "commits": int(everyone["total"]), "windows": {}}
+        # Full reports have both totals. For partial hourly series, derive
+        # the denominator from the same observations as the window rates.
+        total = everyone["total"]
+        if "needed_fix" not in everyone:
+            total = sum(h["commits"] for h in hours)
+        validate_hours(hours, total)
+        if "needed_fix" in everyone and everyone["needed_fix"] != sum(h["needed_fix"] for h in hours):
+            raise ValueError("inconsistent linked total")
+        out = {"repo": str(name or data.get("repo") or "repo"), "commits": total, "windows": {}}
         for key, win in WINDOWS.items():
             out["windows"][key] = repo_window(hours, win["hours"])
     except (KeyError, TypeError, IndexError) as e:

@@ -44,8 +44,9 @@ SKIP_PATH = re.compile(
 
 # Bulk-format commits: blame ignores them, so a line that was only reformatted is blamed on whoever wrote it.
 FORMAT_COMMIT = re.compile(
-    r"\b(reformat\w*|black|isort|prettier|autopep8|yapf|ruff format|autoformat\w*|apply formatting|code style|"
-    r"pre-commit autoupdate)\b", re.IGNORECASE)
+    r"\b(reformat\w*|isort|autopep8|yapf|ruff format|autoformat\w*|apply formatting|code style|"
+    r"(?:run|apply|using|with|by|via) (?:latest )?(?:black|prettier)|(?:black|prettier) (?:format\w*|style)|"
+    r"^(?:black|prettier)$|pre-commit autoupdate)\b", re.IGNORECASE)
 IGNORE_REVS_FILE = ".git-blame-ignore-revs"
 
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@")
@@ -58,13 +59,16 @@ def commit_time(c: Commit):
 
 def is_fix(commit: Commit) -> bool:
     msg = commit.subject
+    if msg.startswith('Revert "') and msg.endswith('"'):
+        return False  # git revert quotes the original subject, including its fix words
     if BOT.search(commit.author) or BOT.search(commit.email):
         return False  # robots fixing formatting are not bug fixes
     return bool(FIX_PATTERN.search(msg)) and not NOT_A_BUG.search(msg)
 
 
 # Pin diff output so user settings (noprefix, external diff tools, textconv) can't change it.
-DIFF_FLAGS = ("--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "-M")
+DIFF_FLAGS = ("--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
+              "--inter-hunk-context=0", "--ignore-submodules=all", "-M")
 
 
 def _changed_files(repo: str, parent: str, sha: str) -> list[tuple[str, str]]:
@@ -95,7 +99,7 @@ def changed_old_lines(repo: str, parent: str, sha: str) -> dict[str, list[tuple[
             continue
         specs = [f":(literal){old}"] + ([f":(literal){new}"] if new != old else [])
         out = git(repo, "diff", *DIFF_FLAGS, "-U0", "-w", parent, sha, "--", *specs)
-        for line in out.splitlines():
+        for line in out.split("\n"):
             m = HUNK.match(line)  # only hunk headers start with "@@"; content lines start with + - or space
             if m:
                 start = int(m.group(1))
@@ -116,7 +120,7 @@ def ignore_revs(repo: str, commits: list[Commit]) -> set[str]:
         text = ""
     for line in text.splitlines():
         tok = line.split("#", 1)[0].strip().lower()
-        if len(tok) == 40 and all(ch in "0123456789abcdef" for ch in tok) and tok in known:
+        if len(tok) in (40, 64) and all(ch in "0123456789abcdef" for ch in tok) and tok in known:
             found.add(tok)
     return found
 
@@ -144,14 +148,14 @@ def blame_lines(repo: str, parent: str, path: str, spans: list[tuple[int, int]],
     except GitError:
         return None  # file missing, binary, or not available offline: counted, never hidden
     found, cur = [], None
-    for line in out.splitlines():
+    for line in out.split("\n"):
         if line.startswith("\t"):
             if cur:
-                found.append((cur[0], cur[1], line[1:]))
+                found.append((cur[0], cur[1], line[1:].removesuffix("\r")))
             cur = None
             continue
         parts = line.split(" ")
-        if len(parts) >= 3 and len(parts[0]) == 40 and all(c in "0123456789abcdef" for c in parts[0]) \
+        if len(parts) >= 3 and len(parts[0]) == len(parent) and all(c in "0123456789abcdef" for c in parts[0]) \
                 and parts[2].isdigit():
             cur = (parts[0], int(parts[2]))
     return found
@@ -168,19 +172,34 @@ def untraceable(sizes: dict[str, int]) -> set[str]:
     return {sha for sha, n in sizes.items() if n == 0}
 
 
-def commit_sizes(repo: str) -> dict[str, int]:
+def commit_sizes(repo: str, docs_only: set[str] | None = None) -> dict[str, int]:
     """Lines added + deleted per non-merge commit, ignoring docs, lock and data files. One git call."""
-    out = git(repo, "log", "--no-merges", "--numstat", "--format=@%H")
+    out = git(repo, "log", "--no-merges", "--numstat", "-M", "--ignore-submodules=all", "-z",
+              "--no-show-signature", "--format=@%H")
     sizes: dict[str, int] = {}
     sha = None
-    for line in out.splitlines():
+    records = iter(out.split("\0"))
+    for record in records:
+        line = record.lstrip("\n")
         if line.startswith("@"):
             sha = line[1:].strip()
             sizes[sha] = 0
+            first_file = True
             continue
-        parts = line.split("\t")
-        if sha and len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit() and not SKIP_PATH.search(parts[2]):
-            sizes[sha] += int(parts[0]) + int(parts[1])
+        parts = line.split("\t", 2)
+        if len(parts) == 3 and not parts[2]:  # rename: old and new paths follow separately
+            next(records)
+            parts[2] = next(records)
+        if sha and len(parts) == 3:
+            skipped = SKIP_PATH.search(parts[2])
+            if docs_only is not None:
+                if skipped and first_file:
+                    docs_only.add(sha)
+                elif not skipped:
+                    docs_only.discard(sha)
+            first_file = False
+            if not skipped and parts[0].isdigit() and parts[1].isdigit():
+                sizes[sha] += int(parts[0]) + int(parts[1])
     return sizes
 
 
@@ -191,12 +210,16 @@ class TraceResult:
     induced: dict[str, list[str]] = field(default_factory=dict)
     skipped: int = 0
     blame_failures: int = 0
+    limited_files: int = 0
     format_shas: set = field(default_factory=set)  # bulk-format commits (blame looks through them)
     total_fixes: int = 0  # fix commits found in history (traced or not)
     window_start: object = None  # when only the newest fixes are traced, stats start after the newest untraced fix
 
 
-def trace(repo: str, commits: list[Commit], max_fixes: int = 400, max_lines_per_file: int = 60,
+DEFAULT_LINE_LIMIT = 60
+
+
+def trace(repo: str, commits: list[Commit], max_fixes: int = 400, max_lines_per_file: int = DEFAULT_LINE_LIMIT,
           progress=None, pairs: list | None = None) -> TraceResult:
     """Run the SZZ-style trace over the newest `max_fixes` fix commits.
 
@@ -238,6 +261,8 @@ def _trace_fixes(repo, fixes, known, result, max_lines_per_file, progress, pairs
             continue
         result.fix_commits.append(fix.sha)
         for path, spans in ranges.items():
+            if sum(count for _, count in spans) > max_lines_per_file:
+                result.limited_files += 1
             found = blame_lines(repo, parent, path, spans, max_lines_per_file, ignore_file)
             if found is None:
                 result.blame_failures += 1

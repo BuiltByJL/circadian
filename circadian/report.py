@@ -31,6 +31,8 @@ def overall_verdict(profile: Profile) -> str:
     """Short verdict for the clock centre, from the same block verdicts the headline uses."""
     if not profile.total:
         return ""
+    if not any(b.commits >= MIN_COMMITS for b in profile.blocks):
+        return "Too little data"
     vs = [(b, b.verdict(profile.baseline, MIN_COMMITS)) for b in profile.blocks]
     risky = [b for b, v in vs if v == "riskier than usual"]
     if risky:
@@ -65,7 +67,7 @@ def clock_svg(profile: Profile, size: int = 460) -> str:
         return cx + r * math.sin(angle), cy - r * math.cos(angle)
 
     parts = [f'<svg viewBox="0 0 {size} {size}" role="img" class="clock" '
-             f'aria-label="24-hour clock: share of commits per hour that later needed a fix">']
+             f'aria-label="24-hour clock: share of commits per hour linked to possible fixes">']
     # hatch for thin-data hours
     parts.append('<defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" '
                  'patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" '
@@ -90,9 +92,11 @@ def clock_svg(profile: Profile, size: int = 460) -> str:
         d = (f"M{x0:.1f},{y0:.1f} L{x1:.1f},{y1:.1f} A{r:.1f},{r:.1f} 0 0 1 {x2:.1f},{y2:.1f} "
              f"L{x3:.1f},{y3:.1f} A{inner},{inner} 0 0 0 {x0:.1f},{y0:.1f} Z")
         lo, hi = b.interval()
-        tip = (f"{_hour_label(h)}-{_hour_label((h + 1) % 24)}: {b.needed_fix} of {b.commits} commits later needed a fix "
+        tip = (f"{_hour_label(h)}-{_hour_label((h + 1) % 24)}: {b.needed_fix} of {b.commits} commits linked to possible fixes "
                f"({pct(b.rate)}; 95% range {pct(lo)}-{pct(hi)})" + (" - too little data" if thin else
                ". Single hours are noisy; the verdicts use 4-hour blocks."))
+        if not b.commits:
+            tip = f"{_hour_label(h)}-{_hour_label((h + 1) % 24)}: no counted commits"
         parts.append(f'<path class="wedge" d="{d}" fill="{fill}" fill-opacity="{fade:.2f}" stroke="var(--surface)" stroke-width="1">'
                      f'<title>{html.escape(tip)}</title></path>')
     # outer ring: one arc per 4-hour block, coloured by its verdict (the verdicts the headline uses)
@@ -107,10 +111,11 @@ def clock_svg(profile: Profile, size: int = 460) -> str:
         parts.append(f'<path d="M{x0:.1f},{y0:.1f} A{ring:.1f},{ring:.1f} 0 0 1 {x1:.1f},{y1:.1f}" fill="none" '
                      f'stroke="{color}" stroke-width="{5 if strong else 2}" stroke-linecap="round"'
                      f'{"" if strong else " opacity=.6"}><title>{html.escape(bl.label)}: {v}</title></path>')
+    average = pct(profile.baseline) if profile.total else "N/A"
     # baseline ring
     rb = radius(profile.baseline)
     parts.append(f'<circle cx="{cx}" cy="{cy}" r="{rb:.1f}" fill="none" stroke="var(--text-primary)" '
-                 f'stroke-width="1.5" stroke-dasharray="4 4"><title>Repo average: {pct(profile.baseline)}</title></circle>')
+                 f'stroke-width="1.5" stroke-dasharray="4 4"><title>Repo average: {average}</title></circle>')
     # hour labels every 3 hours
     for h in range(0, 24, 3):
         x, y = point(outer + 18, math.radians(h * 15))
@@ -123,7 +128,7 @@ def clock_svg(profile: Profile, size: int = 460) -> str:
         tspans = "".join(f'<tspan x="{cx}" dy="{0 if i == 0 else 14}">{html.escape(t)}</tspan>' for i, t in enumerate(lines))
         parts.append(f'<text x="{cx}" y="{cy - 30 if tail else cy - 22}" class="cv" text-anchor="middle" '
                      f'aria-label="{html.escape(verdict)}">{tspans}</text>')
-    parts.append(f'<text x="{cx}" y="{cy + 18}" class="cbig" text-anchor="middle">{pct(profile.baseline)}</text>')
+    parts.append(f'<text x="{cx}" y="{cy + 18}" class="cbig" text-anchor="middle">{average}</text>')
     parts.append(f'<text x="{cx}" y="{cy + 36}" class="csmall" text-anchor="middle">average</text>')
     parts.append("</svg>")
     return "".join(parts)
@@ -171,8 +176,8 @@ def hour_note(profile: Profile) -> str:
         passing.sort(key=lambda x: -x[0])  # best-supported first: highest adjusted low bound
         _, _, h, b = passing[0]
         blk = profile.block_for_hour(h)
-        text = (f"One single hour does stand out: <b>{span(h)}</b>, where {pct(b.rate)} of {b.commits} commits later "
-                f"needed a fix, even after allowing for 24 hours being compared at once. Its block ({blk.label}) "
+        text = (f"One single hour does stand out: <b>{span(h)}</b>, where {pct(b.rate)} of {b.commits} commits "
+                f"linked to possible fixes, even after allowing for 24 hours being compared at once. Its block ({blk.label}) "
                 f"is {blk.verdict(profile.baseline, MIN_COMMITS)}, so treat it as a lead to check.")
         if len(passing) > 1:
             more = ", ".join(f"{span(hh)} ({pct(bb.rate)} of {bb.commits})" for _, _, hh, bb in passing[1:4])
@@ -189,18 +194,20 @@ def headline(profile: Profile) -> str:
     risky = [b for b in profile.blocks if b.verdict(profile.baseline, MIN_COMMITS) == "riskier than usual"]
     if not profile.total:
         return "Not enough history to say anything yet."
+    if not any(b.commits >= MIN_COMMITS for b in profile.blocks):
+        return f"Too little data. No four-hour block has {MIN_COMMITS} counted commits yet."
     if not risky:
         safer = [b for b in profile.blocks if b.verdict(profile.baseline, MIN_COMMITS) == "safer than usual"]
         if safer:
             best = min(safer, key=lambda b: b.rate)
-            return (f"No 4-hour block is clearly riskier than average. One block is clearly <i>safer</i>: code written "
-                    f"<b>{html.escape(best.label)}</b> later needed a fix {pct(best.rate)} of the time, vs "
+            return (f"No block flagged higher. The lowest flagged rate (labelled “safer”) is for commits recorded "
+                    f"<b>{html.escape(best.label)}</b> at {pct(best.rate)}, vs "
                     f"{pct(profile.baseline)} on average." + size_note(best, profile.baseline) + who_note(best, profile.baseline))
         return ("No 4-hour block stands out clearly. They differ a little, but not more than chance would explain "
                 "with this much data.")
     worst = max(risky, key=lambda b: b.rate)
     ratio = worst.rate / profile.baseline if profile.baseline else 0
-    return (f"Code written <b>{html.escape(worst.label)}</b> later needed a fix {ratio:.1f}x as often as this "
+    return (f"Commits recorded <b>{html.escape(worst.label)}</b> linked to possible fixes {ratio:.1f}x as often as this "
             f"repo's average ({pct(worst.rate)} vs {pct(profile.baseline)})." + size_note(worst, profile.baseline)
             + who_note(worst, profile.baseline))
 
@@ -230,7 +237,9 @@ def left_out_note(meta: dict) -> str:
     """One line under the table: what was left out of the numbers, and the time-zone caveat."""
     parts = []
     n = meta.get("excluded_untraceable", 0)
-    if n:
+    if n and meta.get("has_other_untraceable"):
+        parts.append(f"{plural(n, 'commit')} with no counted lines")
+    elif n:
         parts.append(f"{plural(n, 'commit')} that touched only docs, lock or data files "
                      "(the tracer skips those, so they could never show up as needing a fix)")
     n = meta.get("excluded_format", 0)
@@ -256,14 +265,32 @@ def examples_html(examples: list[dict] | None) -> str:
     items = []
     for e in examples:
         items.append(
-            f"<li><code>{e['sha'][:8]}</code> written at <b>{e['time']}</b> on the author's clock: "
-            f"\u201c{html.escape(e['subject'])}\u201d<br><span class=sub>fixed {e['days']} days later by "
+            f"<li><code>{e['sha'][:8]}</code> recorded at <b>{e['time']}</b> by author timestamp: "
+            f"\u201c{html.escape(e['subject'])}\u201d<br><span class=sub>changed {e['days']} days later by "
             f"<code>{e['fix_sha'][:8]}</code> \u201c{html.escape(e['fix_subject'])}\u201d</span></li>")
     why = ("" if examples[0].get("flagged") else
            ", the block the 2011 paper is about (not flagged in this repo: these show the method, not a finding)")
     return (f"<h2>Receipts: real commits from {html.escape(examples[0]['block'])}{why}</h2>"
-            "<p class=sub>Commits from this block that a later fix changed. Check any of them with "
+            "<p class=sub>Commits from this block linked to a possible fix. Check any of them with "
             "<code>git show &lt;id&gt;</code>.</p><ul class=ex>" + "".join(items) + "</ul>")
+
+
+def scroll_table(table: str, label: str) -> str:
+    return (f'<div tabindex="0" role="region" aria-label="{html.escape(label)}" '
+            f'style="overflow-x:auto">{table}</div>')
+
+
+def hourly_details(profile: Profile) -> str:
+    rows = []
+    for b in profile.hours:
+        share = pct(b.rate) if b.commits else "-"
+        note = " (thin data)" if b.commits < MIN_COMMITS else ""
+        rows.append(f'<tr><th scope="row">{html.escape(b.label)}</th><td class=n>{b.commits}</td>'
+                    f'<td class=n>{b.needed_fix}</td><td class=n>{share}{note}</td></tr>')
+    table = ("<table><thead><tr><th>Hour</th><th class=n>Commits</th><th class=n>Linked</th>"
+             "<th class=n>Share</th></tr></thead><tbody>" + "".join(rows) + "</tbody></table>")
+    return ("<details><summary>View all 24 hourly counts</summary>"
+            + scroll_table(table, "Hourly counts") + "</details>")
 
 
 def render(repo_name: str, profile: Profile, meta: dict, people: list[Profile] | None = None,
@@ -279,9 +306,11 @@ def render(repo_name: str, profile: Profile, meta: dict, people: list[Profile] |
                         f"<td>{late.verdict(p.baseline, MIN_COMMITS) if late.commits >= MIN_COMMITS else ''}</td></tr>")
         people_html = (
             "<h2>Per person (top committers)</h2><p class=sub>Each person compared with their own average, "
-            "because people keep different hours.</p><table><thead><tr><th>Author</th><th class=n>Commits</th>"
+            "because people keep different hours.</p>" + scroll_table("<table><thead><tr><th>Author</th><th class=n>Commits</th>"
             "<th class=n>Share needed a fix</th><th class=n>Midnight-4 AM commits</th><th class=n>Midnight-4 AM rate</th><th>vs their own average</th>"
-            "</tr></thead><tbody>" + "".join(rows) + "</tbody></table>")
+            "</tr></thead><tbody>" + "".join(rows) + "</tbody></table>", "Per person"))
+    block_table = f"""<table><thead><tr><th>Time of day</th><th class=n>Commits</th><th class=n>Linked</th><th class=n>Share</th><th class=n>95% range</th><th class=n>Size alone predicts</th><th class=n>Who alone predicts</th><th>Verdict</th></tr></thead>
+<tbody>{block_rows(profile)}</tbody></table>"""
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Circadian report: {html.escape(repo_name)}</title>
@@ -289,12 +318,14 @@ def render(repo_name: str, profile: Profile, meta: dict, people: list[Profile] |
 :root{{--surface:#ffffff;--text-primary:#191919;--text-secondary:#666666;--grid:#e6e6e6;}}
 @media (prefers-color-scheme: dark){{:root{{--surface:#191919;--text-primary:#efefef;--text-secondary:#9c9c9c;--grid:#333;}}}}
 body{{margin:0;background:var(--surface);color:var(--text-primary);font:16px/1.5 -apple-system,system-ui,Segoe UI,sans-serif}}
+summary{{cursor:pointer;font-weight:600;padding:10px 0}}
+h1,code{{overflow-wrap:anywhere}}
 main{{max-width:900px;margin:0 auto;padding:40px 24px 80px}}
 h1{{font-size:30px;margin:0 0 4px}} h2{{font-size:20px;margin:40px 0 4px}}
 .sub{{color:var(--text-secondary);margin:0 0 16px}}
 .lead{{font-size:21px;margin:24px 0}}
 .grid{{display:grid;grid-template-columns:minmax(280px,460px) 1fr;gap:32px;align-items:center}}
-@media (max-width:760px){{.grid{{grid-template-columns:1fr}}}}
+@media (max-width:760px){{.grid{{grid-template-columns:minmax(0,1fr)}}}}
 .clock{{width:100%;height:auto}} .clock .wedge:hover{{opacity:.75}}
 .hl{{font-size:13px;fill:var(--text-secondary)}} .cbig{{font-size:26px;font-weight:600;fill:var(--text-primary)}}
 .csmall{{font-size:12px;fill:var(--text-secondary)}} .cv{{font-size:12px;font-weight:600;fill:var(--text-primary)}}
@@ -305,33 +336,34 @@ th{{color:var(--text-secondary);font-weight:500}} .n{{text-align:right;font-vari
 .chip{{white-space:nowrap}} .ex li{{margin:10px 0}} .ex .sub{{font-size:14px}}
 .caveat{{border-left:3px solid var(--grid);padding:4px 16px;color:var(--text-secondary);font-size:14px}}
 </style></head><body><main>
-<h1>Circadian: when does <code>{html.escape(repo_name)}</code> write its bugs?</h1>
-<p class=sub>{header_counts(meta, profile)} {meta['fixes']} of {meta.get('total_fixes', meta['fixes'])} fix commits traced back with <code>git blame</code>{meta.get('window_note', '')}{meta.get('fail_note', '')}. Generated {datetime.now().strftime('%b %d, %Y %H:%M')}.</p>
+<h1>Circadian: <code>{html.escape(repo_name)}</code> links to possible fixes</h1>
+<p class=sub>{header_counts(meta, profile)} {meta['fixes']} of {meta.get('total_fixes', meta['fixes'])} possible fixes examined, {meta.get('linked_fixes', 'unknown')} linked to counted commits{meta.get('window_note', '')}{meta.get('fail_note', '')}. Generated {datetime.now().strftime('%b %d, %Y %H:%M')}.</p>
 <p class=lead>{headline(profile)}</p>
-<p class=sub>"Later needed a fix" means a newer bug-fix commit changed lines this commit wrote (traced with <code>git blame</code>). {hour_note(profile)}</p>
+<p class=sub>“Safer” and “riskier” describe lower and higher link rates only. The six block comparisons are unadjusted. A link is a reason to review the diff.</p>
+<p class=sub>"Later needed a fix" means a possible fix changed lines attributed to this commit (traced with <code>git blame</code>). {hour_note(profile)}</p>
 <div class=grid>
 {clock_svg(profile)}
 <div class=key>
 <div><b style="color:var(--text-primary)">How to read the clock</b></div>
-<div>Each wedge is one hour of the day, on the author's own clock. Longer = a bigger share of that hour's commits later needed a fix. The centre gives the overall verdict.</div>
+<div>Each wedge is one hour of the day, by recorded author time. Longer wedges indicate higher link rates. The centre gives the overall verdict.</div>
 <div><span class=sw style="background:{WEDGE}"></span> <span class=sw style="background:{WEDGE};opacity:.3"></span> bright = many commits behind it; faint = few, so trust it less</div>
-<div><svg width=28 height=12><line x1=0 y1=6 x2=28 y2=6 stroke="currentColor" stroke-width=1.5 stroke-dasharray="4 4"/></svg> repo average ({pct(profile.baseline)})</div>
+<div><svg width=28 height=12><line x1=0 y1=6 x2=28 y2=6 stroke="currentColor" stroke-width=1.5 stroke-dasharray="4 4"/></svg> repo average ({pct(profile.baseline) if profile.total else "N/A"})</div>
 <div><svg width=28 height=12><rect width=28 height=12 rx=3 fill="url(#hatch)" stroke="currentColor" stroke-width=.5/></svg> fewer than {MIN_COMMITS} commits: too little data to read</div>
-<div><svg width=28 height=12><line x1=2 y1=6 x2=26 y2=6 stroke="#dc3c3d" stroke-width=5 stroke-linecap=round/></svg> <svg width=28 height=12><line x1=2 y1=6 x2=26 y2=6 stroke="#0aac23" stroke-width=5 stroke-linecap=round/></svg> outer ring: a 4-hour block that is clearly riskier (red) or safer (green); thin grey = not clearly different</div>
-<div>Hover a wedge for exact numbers.</div>
+<div><svg width=28 height=12><line x1=2 y1=6 x2=26 y2=6 stroke="#dc3c3d" stroke-width=5 stroke-linecap=round/></svg> <svg width=28 height=12><line x1=2 y1=6 x2=26 y2=6 stroke="#0aac23" stroke-width=5 stroke-linecap=round/></svg> outer ring shows higher (red) or lower (green) four-hour rates. Grey includes inconclusive and sparse blocks.</div>
+<div>Hover a wedge or expand the hourly counts below.</div>
 </div></div>
+{hourly_details(profile)}
 <h2>Four-hour blocks</h2>
-<p class=sub>"Riskier" or "safer" only when the 95% range does not include the repo average. "Size alone predicts" is the share we'd expect if only commit size mattered (bigger commits touch more lines, so fixes land on them more often). "Who alone predicts" is the share we'd expect from each author's own average, if the hour didn't matter at all. When either matches the share, it explains the difference, not the hour.</p>
-<table><thead><tr><th>Time of day</th><th class=n>Commits</th><th class=n>Later needed a fix</th><th class=n>Share</th><th class=n>95% range</th><th class=n>Size alone predicts</th><th class=n>Who alone predicts</th><th>Verdict</th></tr></thead>
-<tbody>{block_rows(profile)}</tbody></table>
+<p class=sub>"Riskier" or "safer" only when the 95% range does not include the repo average. "Size alone predicts" is the share we'd expect if only commit size mattered (bigger commits touch more lines, so fixes land on them more often). "Who alone predicts" is the share we'd expect from each author's own average, if the hour didn't matter at all. These estimates use other hours. A close match suggests another possible explanation. Neither check proves cause.</p>
+{scroll_table(block_table, "Four-hour blocks")}
 {left_out_note(meta)}
 {examples_html(examples)}
 {people_html}
 <h2>What this does and doesn't mean</h2>
 <div class=caveat>
 <p>A commit "later needed a fix" when a newer commit whose message looks like a bug fix changed lines it wrote (the SZZ method, Sliwerski, Zimmermann &amp; Zeller, 2005). That is a guess: some "fixes" aren't bugs, and some bugs are never fixed or never called a fix.</p>
-<p><b>How good is that guess?</b> We hand-checked 48 random traced links in Flask (read by an AI reviewer, not a person): about 1 in 3 was a real bug origin (35%, 95% range 23%-50%). The rest were mostly "fixes" that weren't bugs, or code that broke later for other reasons. So every number here is noisy. Check your own repo with <code>python3 -m circadian audit</code>.</p>
-<p>Six blocks are tested at once, so even with no real effect, about 1 time in 4 one block will look "riskier" or "safer" by chance. Treat a single flagged block as a lead to check, not a finding.</p>
+<p><b>How good is that guess?</b> An AI reader marked 17 of 48 decided Flask pairs as likely bug origins (35%, 95% range 23%-50%). Two of the 50 sampled pairs were undecided. Other repos may differ. Check your own repo with <code>python3 -m circadian audit</code>.</p>
+<p>Checking six blocks increases the chance of a false alarm. The block intervals are unadjusted. Treat a single flagged block as a lead to check, not a finding.</p>
 <p>This shows a pattern, not a cause. Late-night commits may differ in other ways (rushed deadlines, different people, bigger changes).</p>
 <p>The idea comes from Eyolfson, Tan &amp; Lam, "Do Time of Day and Developer Experience Affect Commit Bugginess?" (MSR 2011), which found midnight-4 AM commits buggier in the projects they studied. Your repo may differ, and that is what this tool checks.</p>
 <p>The newest {meta['settle_days']} days of commits ({profile.excluded_recent} commits) are left out: bugs in them may not be found yet.</p>

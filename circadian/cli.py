@@ -14,9 +14,9 @@ from pathlib import Path
 
 from . import __version__
 from .gitdata import GitError, git, is_repo, read_commits
-from .report import MIN_COMMITS, pct, render
+from .report import MIN_COMMITS, pct, plural, render
 from .stats import BLOCK_NAMES, Bucket, Profile, build_profile
-from .szz import NOT_A_BUG, commit_sizes, commit_time, trace, untraceable
+from .szz import DEFAULT_LINE_LIMIT, NOT_A_BUG, commit_sizes, commit_time, trace, untraceable
 
 CACHE = "circadian.json"
 BLOCK_START = {name: a for (a, _), name in BLOCK_NAMES.items()}
@@ -46,7 +46,8 @@ def cmd_report(a: argparse.Namespace) -> int:
         print("No commits found.", file=sys.stderr)
         return 1
     res = trace(repo, commits, max_fixes=a.max_fixes, progress=_progress)
-    sizes = commit_sizes(repo)
+    docs_only = set()
+    sizes = commit_sizes(repo, docs_only)
     all_commits = commits
     if res.window_start is not None:
         commits = [c for c in commits if commit_time(c) > res.window_start]
@@ -61,21 +62,32 @@ def cmd_report(a: argparse.Namespace) -> int:
                           format_commits=res.format_shas)
         if p.total >= MIN_COMMITS:
             people.append(p)
-    meta = {"analysed": len(all_commits), "fixes": len(res.fix_commits), "total_fixes": res.total_fixes,
+    linked = {fix for sha in everyone.kept_shas for fix in res.induced.get(sha, ())}
+    meta = {"linked_fixes": len(linked), "analysed": len(all_commits), "fixes": len(res.fix_commits), "total_fixes": res.total_fixes,
             "settle_days": a.settle_days, "blame_failures": res.blame_failures,
             "counted": everyone.total, "excluded_untraceable": everyone.excluded_untraceable, "excluded_bot": everyone.excluded_bot,
             "excluded_format": everyone.excluded_format,
             "github_utc": sum(1 for c in commits if c.sha in everyone.kept_shas and github_utc(c))}
+    if skip - docs_only:
+        meta["has_other_untraceable"] = True
     if res.window_start is not None:
         meta["window_note"] = (f" (only the newest fixes, so stats cover commits since "
                                f"{res.window_start.strftime('%b %Y')}: {len(commits)} commits)")
     if res.blame_failures:
         meta["fail_note"] = f"; {res.blame_failures} files could not be blamed and were skipped"
+    if res.limited_files:
+        meta["limited_files"] = res.limited_files
+        meta["fail_note"] = meta.get("fail_note", "") + (
+            f". Only the first {DEFAULT_LINE_LIMIT} changed lines were checked in "
+            f"{res.limited_files} large file change{'s' if res.limited_files != 1 else ''}")
     name = a.name or Path(repo).name
     out = Path(a.output or f"circadian-{name}.html")
     hide_people = a.anon and a.people is None  # --anon: no per-person section unless --people N was given
     shown = [dataclasses.replace(p, who=f"Author {i + 1}") for i, p in enumerate(people)] if a.anon else people
     examples = pick_examples(all_commits, res.induced, everyone, only=everyone.kept_shas)
+    if a.anon:
+        for example in examples:
+            example["subject"] = example["fix_subject"] = "[subject hidden]"
     out.write_text(render(name, everyone, meta, shown if n_people and not hide_people else None, examples), encoding="utf-8")
     cache = {
         "version": __version__,
@@ -92,8 +104,10 @@ def cmd_report(a: argparse.Namespace) -> int:
         public = dict(cache, people={} if hide_people else {s.who: s.to_dict() for s in shown}) if a.anon else cache
         Path(a.json).write_text(json.dumps(public, indent=1), encoding="utf-8")
     print(f"Report written: {out.resolve()}", file=sys.stderr)
-    print(f"{len(commits)} commits, {len(res.fix_commits)} fix commits traced, "
-          f"{everyone.needed_fix} of {everyone.total} settled commits later needed a fix ({pct(everyone.baseline)}).")
+    counts = (f"{everyone.needed_fix} of {everyone.total} counted commits linked to a later fix "
+              f"({pct(everyone.baseline)})." if everyone.total else "No counted commits. Rate unavailable.")
+    print(f"{plural(len(all_commits), 'commit')} read, {len(res.fix_commits)} possible fixes examined, "
+          f"{len(linked)} linked to counted commits. {counts}")
     for b in everyone.blocks:
         print(f"  {b.label:<14} {b.commits:>6} commits  {pct(b.rate) if b.commits else '-':>6}  "
               f"{b.verdict(everyone.baseline, MIN_COMMITS)}")
@@ -119,13 +133,20 @@ def cmd_replicate(a: argparse.Namespace) -> int:
         for p in paths:
             data = _load_report(p)
             try:
-                out.append(analyse_repo(data, data.get("repo") or Path(p).stem))
+                row = analyse_repo(data, data.get("repo") or Path(p).stem)
+                if row["commits"] != data["everyone"]["total"]:
+                    raise ValueError("inconsistent commit total")
+                out.append(row)
             except ValueError as e:
                 raise ValueError(f"{p}: {e}") from e
         return out
 
     try:
+        if len({Path(f).resolve() for f in a.inputs}) != len(a.inputs):
+            raise ValueError("duplicate input file would count a repository twice")
         repos, pilots = load(a.inputs), load(a.pilot or [])
+        if len({r["repo"] for r in repos}) != len(repos):
+            raise ValueError("duplicate repo name in pool. Use --name for distinct repositories")
         prereg = Path(a.prereg).read_text(encoding="utf-8") if a.prereg else None
     except (ValueError, OSError) as e:
         print(f"circadian replicate: {e}", file=sys.stderr)
@@ -139,6 +160,9 @@ def cmd_replicate(a: argparse.Namespace) -> int:
         w = result["windows"][key]
         pooled = w["pooled"]
         if pooled["pooled"]:
+            fixed = pooled["fixed"]
+            print(f"  {key} ({w['name']}): {fixed['rr']:.2f} [{fixed['low']:.2f}, {fixed['high']:.2f}] "
+                  f"over {pooled['n_repos']} repos (fixed effect)")
             d = pooled["random"]
             line = f"{d['rr']:.2f} [{d['low']:.2f}, {d['high']:.2f}] over {pooled['n_repos']} repos (random effects)"
         else:
@@ -226,7 +250,8 @@ def pick_examples(commits, induced, profile: Profile, n: int = 3, only=None) -> 
         fix = by_sha.get(induced[c.sha][-1])
         if fix is None:
             continue
-        days = (fix.when - c.when).days
+        # Rebasing preserves author clocks even when their order is reversed.
+        days = (commit_time(fix) - commit_time(c)).days
         out.append({"block": target.label, "flagged": bool(flagged), "own_subject_trivial": bool(NOT_A_BUG.search(c.subject)), "sha": c.sha, "time": f"{c.hour % 12 or 12}:{c.when.minute:02d} {'AM' if c.hour < 12 else 'PM'}", "subject": c.subject[:90],
                     "fix_sha": fix.sha, "fix_subject": fix.subject[:90], "days": max(days, 0)})
     strong = re.compile(r"\b(bug|crash|error|exception|regression|broken|wrong|incorrect|fail)", re.IGNORECASE)
@@ -239,8 +264,23 @@ def pick_examples(commits, induced, profile: Profile, n: int = 3, only=None) -> 
 
 def _profile_from_dict(d: dict) -> Profile:
     def buckets(items):
-        return [Bucket(x["label"], x["commits"], x["needed_fix"]) for x in items]  # expectations not needed
+        return [Bucket(x["label"], x["commits"], x["needed_fix"], x.get("expected", 0),
+                       x.get("expected_who", 0)) for x in items]
 
+    from .meta import validate_hours
+
+    validate_hours(d["hours"], d["total"])
+    if any(h["label"] != f"{i:02d}:00" for i, h in enumerate(d["hours"])):
+        raise ValueError("unordered profile hours")
+    # A damaged cache must never turn a strict check into a false block.
+    if [b["label"] for b in d["blocks"]] != list(BLOCK_START):
+        raise ValueError("incomplete profile")
+    for field in ("commits", "needed_fix"):
+        counts = [h[field] for h in d["hours"]]
+        totals = [b[field] for b in d["blocks"]]
+        if totals != [sum(counts[i:i + 4]) for i in range(0, 24, 4)] or sum(totals) != d.get(
+                "total" if field == "commits" else "needed_fix"):
+            raise ValueError("inconsistent profile")
     return Profile(who=d["who"], total=d["total"], needed_fix=d["needed_fix"], hours=buckets(d["hours"]),
                    blocks=buckets(d["blocks"]), excluded_recent=d.get("excluded_recent", 0))
 
@@ -256,15 +296,24 @@ def check_message(cache: dict, email: str | None, hour: int) -> tuple[bool, str]
             profile, whose = p, "your own"
     block = profile.block_for_hour(hour)
     verdict = block.verdict(profile.baseline, MIN_COMMITS)
+    if verdict == "too little data":
+        return False, f"circadian: too little data for {block.label} in {whose} history (no warning)."
     if verdict != "riskier than usual":
-        return False, f"circadian: {block.label} is {verdict} in {whose} history (no warning). Commit away."
+        direction = "below average" if verdict == "safer than usual" else verdict
+        return False, f"circadian: {block.label} link rate is {direction} in {whose} history (no warning)."
     ratio = block.rate / profile.baseline if profile.baseline else 0
+    comparisons = []
+    if block.expected_who:
+        comparisons.append(f"author mix {pct(block.expected_who / block.commits)}")
+    if block.expected:
+        comparisons.append(f"commit size {pct(block.expected / block.commits)}")
+    context = "  Estimates from other hours: " + ", ".join(comparisons) + ".\n" if comparisons else ""
     msg = (
         f"\n  circadian: it's {block.label.lower()} on your clock.\n"
-        f"  In {whose} history, commits from this time later needed a fix {ratio:.1f}x as often\n"
-        f"  ({pct(block.rate)} vs {pct(profile.baseline)} average, {block.commits} commits).\n"
-        "  Before you commit: re-read the diff (git diff --staged), run the tests,\n"
-        "  or park it until morning (git stash). This is a nudge, not a block.\n"
+        f"  In {whose} history, {block.needed_fix} of {block.commits} commits linked to possible fixes.\n"
+        f"  {pct(block.rate)} vs {pct(profile.baseline)} average ({ratio:.1f}x as often).\n"
+        f"{context}"
+        "  Exploratory signal. Review git diff --staged and run tests.\n"
     )
     return True, msg
 
@@ -273,26 +322,33 @@ def cmd_check(a: argparse.Namespace) -> int:
     try:
         return _check(a)
     except Exception as e:  # a broken cache or bad setting must never block a commit
+        if a.profile:
+            print(f"circadian: invalid saved profile ({e})", file=sys.stderr)
+            return 2
         if a.verbose:
             print(f"circadian: check skipped ({e})", file=sys.stderr)
         return 0
 
 
 def _check(a: argparse.Namespace) -> int:
-    repo = os.path.abspath(a.repo)
-    try:
-        path = _git_dir(repo) / CACHE
-    except GitError:
-        return 0  # never break a commit because of us
-    if not path.exists():
-        if a.verbose:
-            print("circadian: no profile yet. Run `circadian report .` first.", file=sys.stderr)
-        return 0
-    cache = json.loads(path.read_text(encoding="utf-8"))
-    try:
-        email = git(repo, "config", "user.email").strip().lower()
-    except GitError:
+    if a.profile:
+        cache = _load_report(a.profile)
         email = None
+    else:
+        repo = os.path.abspath(a.repo)
+        try:
+            path = _git_dir(repo) / CACHE
+        except GitError:
+            return 0  # never break a commit because of us
+        if not path.exists():
+            if a.verbose:
+                print("circadian: no profile yet. Run `circadian report .` first.", file=sys.stderr)
+            return 0
+        cache = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            email = git(repo, "config", "user.email").strip().lower()
+        except GitError:
+            email = None
     hour = a.hour
     if hour is None and os.environ.get("CIRCADIAN_FAKE_HOUR"):  # for demos and videos only
         hour = int(os.environ["CIRCADIAN_FAKE_HOUR"])
@@ -300,7 +356,11 @@ def _check(a: argparse.Namespace) -> int:
         hour = datetime.now().hour
     risky, msg = check_message(cache, email, hour)
     if risky or a.verbose:
+        if a.profile:
+            print(f"Saved report: {cache['repo']} (simulated hour {hour:02d})", file=sys.stderr)
         print(msg, file=sys.stderr)
+        if risky and a.strict:
+            print("Strict check failed (exit 1).", file=sys.stderr)
     return 1 if (risky and a.strict) else 0
 
 
@@ -330,7 +390,7 @@ def cmd_install_hook(a: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="circadian", description="What time of day does a repo write its bugs?")
+    ap = argparse.ArgumentParser(prog="circadian", description="Which hours have more commits linked to possible later fixes?")
     ap.add_argument("--version", action="version", version=__version__)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -350,7 +410,8 @@ def main(argv: list[str] | None = None) -> int:
 
     c = sub.add_parser("check", help="warn if now is a risky hour (used by the hook)")
     c.add_argument("repo", nargs="?", default=".")
-    c.add_argument("--hour", type=int, help="pretend it is this hour (0-23)")
+    c.add_argument("--profile", help="replay a saved report JSON using repo totals, without opening a repo")
+    c.add_argument("--hour", type=int, choices=range(24), metavar="H", help="pretend it is this hour (0-23)")
     c.add_argument("--strict", action="store_true", help="exit 1 at risky hours (blocks the commit)")
     c.add_argument("-v", "--verbose", action="store_true")
     c.set_defaults(fn=cmd_check)

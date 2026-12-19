@@ -7,7 +7,7 @@ import math
 from datetime import datetime
 
 from .meta import MIN_WINDOW_COMMITS
-from .report import pct
+from .report import pct, scroll_table
 
 AXIS_LO, AXIS_HI = 0.2, 5.0  # forest plot x range (log scale); ticks sit at 0.25, 0.5, 1, 2, 4
 TICKS = (0.25, 0.5, 1, 2, 4)
@@ -15,15 +15,15 @@ TICKS = (0.25, 0.5, 1, 2, 4)
 CSS = """
 :root{--surface:#ffffff;--text-primary:#191919;--text-secondary:#666666;--grid:#e6e6e6;--accent:#257de0;}
 @media (prefers-color-scheme: dark){:root{--surface:#191919;--text-primary:#efefef;--text-secondary:#9c9c9c;--grid:#333;--accent:#6aabf1;}}
-body{margin:0;background:var(--surface);color:var(--text-primary);font:16px/1.5 -apple-system,system-ui,Segoe UI,sans-serif}
+body{margin:0;background:var(--surface);color:var(--text-primary);overflow-wrap:anywhere;font:16px/1.5 -apple-system,system-ui,Segoe UI,sans-serif}
 main{max-width:900px;margin:0 auto;padding:40px 24px 80px}
 h1{font-size:30px;margin:0 0 4px} h2{font-size:20px;margin:40px 0 4px}
 .sub{color:var(--text-secondary);margin:0 0 16px}
 .lead{font-size:21px;margin:24px 0}
-table{border-collapse:collapse;width:100%;font-size:15px} th,td{padding:8px 10px;border-bottom:1px solid var(--grid);text-align:left}
+table{overflow-wrap:normal;border-collapse:collapse;width:100%;font-size:15px} th,td{padding:8px 10px;border-bottom:1px solid var(--grid);text-align:left}
 th{color:var(--text-secondary);font-weight:500} .n{text-align:right;font-variant-numeric:tabular-nums}
 pre{white-space:pre-wrap;border:1px solid var(--grid);padding:12px 16px;border-radius:6px;font-size:14px}
-.forest{width:100%;height:auto} .forest text{font-size:13px;fill:var(--text-primary)} .forest .dim{fill:var(--text-secondary)}
+.forest{min-width:660px;width:100%;height:auto} .forest text{font-size:13px;fill:var(--text-primary)} .forest .dim{fill:var(--text-secondary)}
 .caveat{border-left:3px solid var(--grid);padding:4px 16px;color:var(--text-secondary);font-size:14px}
 """
 
@@ -87,7 +87,7 @@ def headline(win_name: str, pooled: dict) -> str:
         return (f"Not enough repos to pool: at least 2 repos need {MIN_WINDOW_COMMITS}+ commits in the {html.escape(win_name)} window "
                 f"({pooled['n_repos']} so far).")
     d, f = pooled["random"], pooled["fixed"]
-    text = (f"Across {pooled['n_repos']} repos, {html.escape(win_name)} commits later needed a fix {d['rr']:.2f} times "
+    text = (f"Random effects estimate. Across {pooled['n_repos']} repos, {html.escape(win_name)} commits later needed a fix {d['rr']:.2f} times "
             f"as often as other hours (95% range {d['low']:.2f}-{d['high']:.2f}).")
     if d["low"] <= 1 <= d["high"]:
         text += " The range includes 1, so this is not a clear difference."
@@ -104,9 +104,9 @@ def _repo_table(rows: list[dict], win_name: str) -> str:
             f"<td class=n>{pct(r['window_rate']) if r['window_rate'] is not None else '-'}</td>"
             f"<td class=n>{pct(r['other_rate']) if r['other_rate'] is not None else '-'}</td>"
             f"<td class=n>{html.escape(_rr_text(r))}</td><td>{html.escape(r['verdict'])}</td></tr>")
-    return ("<table><thead><tr><th>Repo</th><th class=n>Commits</th><th class=n>Window commits</th>"
+    return scroll_table("<table><thead><tr><th>Repo</th><th class=n>Commits</th><th class=n>Window commits</th>"
             "<th class=n>Window rate</th><th class=n>Other-hours rate</th><th class=n>Rate ratio [95% range]</th>"
-            "<th>Verdict</th></tr></thead><tbody>" + "".join(body) + "</tbody></table>")
+            "<th>Verdict</th></tr></thead><tbody>" + "".join(body) + "</tbody></table>", win_name)
 
 
 def _pool_text(pooled: dict) -> str:
@@ -132,18 +132,20 @@ def render_study(result: dict, title: str, prereg_text: str | None = None) -> st
                 f"<p>{headline(w['name'], w['pooled'])}</p>")
         sections.append(
             f"<h2>{key.capitalize()} window: {name}</h2>"
-            f"<p class=sub>Hours {html.escape(hours)} on the author's own clock, against all other hours.</p>"
+            f"<p class=sub>Hours {html.escape(hours)} by recorded author time, against all other hours.</p>"
             f"{head}{_pool_text(w['pooled'])}{_repo_table(w['repos'], w['name'])}"
-            f"{forest_svg(w['name'], w['pooled'], w['repos'])}{pilot}")
+            f'<div tabindex="0" role="region" aria-label="Plot for {name}" style="overflow-x:auto">'
+            f"{forest_svg(w['name'], w['pooled'], w['repos'])}</div>{pilot}")
     prereg = ""
     if prereg_text is not None:
-        prereg = ("<h2>Pre-registration</h2><p class=sub>Written before the repos were analysed, shown exactly as given.</p>"
+        prereg = ("<h2>Pre-registration</h2><p class=sub>Supplied notes, timing unverified.</p>"
                   f"<pre>{html.escape(prereg_text)}</pre>")
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(title)}</title>
 <style>{CSS}</style></head><body><main>
 <h1>{html.escape(title)}</h1>
+<p class=sub>Here “needed a fix” means a traced link to a possible fix. “Riskier” and “safer” describe link rates only.</p>
 <p class=sub>Generated {datetime.now().strftime('%b %d, %Y %H:%M')}. Each repo is compared with itself (window hours against its other hours), then the repos are pooled. Repos with fewer than {result['min_window_commits']} commits in a window are shown but left out of the pool.</p>
 {prereg}
 {''.join(sections)}

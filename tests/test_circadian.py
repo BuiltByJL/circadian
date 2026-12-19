@@ -185,7 +185,7 @@ class ReviewFindings(unittest.TestCase):
         self.tmp.cleanup()
 
     def _bug_and_fix(self, name: str, configure=None) -> tuple[Path, str]:
-        r = self.root / "r"
+        r = Path(tempfile.mkdtemp(dir=self.root))
         init(r)
         if configure:
             configure(r)
@@ -202,8 +202,6 @@ class ReviewFindings(unittest.TestCase):
             with self.subTest(name=name):
                 r, bad = self._bug_and_fix(name)
                 self.assertIn(bad, trace(str(r), read_commits(str(r))).induced)
-                import shutil
-                shutil.rmtree(r)
 
     def test_user_diff_settings_do_not_break_trace(self):
         from tests.helpers import run
@@ -254,7 +252,7 @@ class ReviewFindings(unittest.TestCase):
         raw = (f"tree {tree}\nparent {good}\nauthor A <a@b> 1700000000 +2500\n"
                f"committer A <a@b> 1700000000 +0000\n\nweird zone\n")
         sha = subprocess.run(["git", "-C", str(r), "hash-object", "-t", "commit", "-w", "--stdin", "--literally"],
-                             input=raw, capture_output=True, text=True).stdout.strip()
+                             input=raw.encode(), capture_output=True, check=True).stdout.decode().strip()
         subprocess.run(["git", "-C", str(r), "update-ref", "HEAD", sha], check=True)
         self.assertEqual([c.sha for c in read_commits(str(r))], [good])
 

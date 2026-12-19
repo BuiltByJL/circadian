@@ -86,7 +86,7 @@ def run_demo(out: str | None, keep: str | None, open_browser: bool) -> int:
     base = Path(keep) if keep else Path(tempfile.mkdtemp(prefix="circadian-demo-")) / "synthetic-repo"
     n = build_synthetic_repo(base)
     print(f"\n1) Built a synthetic repo with {n} commits: {base}\n")
-    print("2) Tracing every bug fix back to the commit that wrote the broken line (git blame)...")
+    print("2) Looking for earlier commits linked to possible fixes (git blame)...")
     html_out = out or "circadian-demo-SYNTHETIC.html"
     args = argparse.Namespace(repo=str(base), output=html_out, name="SYNTHETIC demo repo", since=None,
                               max_fixes=100000, settle_days=30, people=0, anon=True, json=None, no_cache=False)
@@ -101,11 +101,12 @@ def run_demo(out: str | None, keep: str | None, open_browser: bool) -> int:
     print("   ...and at 10 AM: " + msg.strip())
     page = Path(html_out).resolve()
     print(f"\n4) Open the report: {page.as_uri()}")
-    print("\nNow try it on a real repo (nothing leaves your machine):")
+    print("\nNow try it on a real repo:")
     print("   python3 -m circadian report /path/to/your/repo --anon")
     if open_browser:
         import webbrowser
 
-        webbrowser.open(page.as_uri())
+        if not webbrowser.open(page.as_uri()):
+            print(f"Browser unavailable. Open the HTML file manually: {page.name}")
     sys.stdout.flush()
     return 0
