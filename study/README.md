@@ -2,7 +2,7 @@
 
 This folder holds the inputs behind the re-test in the main [README](../README.md#did-the-2011-midnight-effect-hold-up-a-re-test-on-9-repos). With it you can recompute every pooled number yourself, using this repo's own code.
 
-**Honest limit first.** These files were added to the repo on Dec 11, 2026, after the results (Dec 10). The times in the pre-registration are from our own notes. There is no outside timestamp, so they are self-reported. Read [`prereg-and-skips.md`](prereg-and-skips.md) with that in mind.
+**Honest limit first.** The first local commit of these files was on Dec 11, 2026, after the results (Dec 10). Only the redacted version is in the public history. The times in the pre-registration are from our own notes. There is no outside timestamp, so they are self-reported. Read [`prereg-and-skips.md`](prereg-and-skips.md) with that in mind.
 
 ## What's here
 
@@ -45,7 +45,7 @@ for k in ('primary','secondary'):
     print(k, 'I2 %.0f%%' % p['i2'])"
 ```
 
-You should get primary fixed **1.06 (0.92-1.22)**, random **0.99 (0.77-1.26)**, I² 53%, and secondary **0.95 (0.85-1.06)** both ways. With the files in the order above, `study-check.json` is byte for byte the same as `study-2026-12-10.json` (checked Dec 11 with `cmp`). In another order, only the row order changes.
+You should get primary fixed **1.06 (0.92-1.22)**, random **0.99 (0.77-1.26)**, I² 53%, and secondary **0.95 (0.85-1.06)** both ways. Changing the input order changes the row order.
 
 Re-score a hand-check sheet:
 

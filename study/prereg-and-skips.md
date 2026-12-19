@@ -1,6 +1,6 @@
 # Pre-registration and skip log
 
-**Read this first.** These notes were written in our private project notes (a `decisions.md` log and `prereg.md`), which are not under version control. They were copied into this repo on Dec 11, 2026, after the results (Dec 10, about 1:05 AM). So every time below is self-reported. There is no outside timestamp. Treat this as our own record, not as proof.
+**Read this first.** These notes were written in our private project notes (a `decisions.md` log and `prereg.md`), which are not under version control. They were copied into a private local commit on Dec 11, 2026, after the results (Dec 10, about 1:05 AM). So every time below is self-reported. There is no outside timestamp. Treat this as our own record, not as proof.
 
 The notes below retain the reported times. Personal messages and machine details have been redacted and some wording has been edited. Paths like `runs/replication/...` and `demo-repos/` point to the private notes folder, not to this repo. The star-list files and run logs they name are not published (the logs hold local file paths, and the star lists hold GitHub account details). The per-repo results are in [`repos/`](repos/).
 
