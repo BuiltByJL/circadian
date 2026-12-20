@@ -164,8 +164,10 @@ class EndToEnd(unittest.TestCase):
             prereg = d / "prereg.md"
             prereg.write_text("Primary: hours 0-3. <b>Fixed</b> before looking.\n")
             out, js_out = d / "study.html", d / "study.json"
+            pilot = d / "pilot.json"
+            pilot.write_text(json.dumps(report_json("pilot")))
             rc = main(["replicate", jsons[0], jsons[1], "-o", str(out), "--json", str(js_out), "--prereg", str(prereg),
-                       "--title", "My study", "--pilot", jsons[0]])
+                       "--title", "My study", "--pilot", str(pilot)])
             self.assertEqual(rc, 0)
             page = out.read_text()
             self.assertIn("<title>My study</title>", page)
@@ -176,6 +178,7 @@ class EndToEnd(unittest.TestCase):
             prim = data["windows"]["primary"]
             self.assertEqual([r["repo"] for r in prim["repos"]], ["synthetic-0", "synthetic-1"])
             self.assertEqual(len(prim["pilot"]), 1)
+            self.assertEqual(prim["pilot"][0]["repo"], "pilot")
             self.assertTrue(prim["pooled"]["pooled"])
             self.assertEqual(prim["pooled"]["n_repos"], 2)
             self.assertIn("random", prim["pooled"])

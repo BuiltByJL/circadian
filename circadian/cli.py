@@ -32,16 +32,22 @@ def _progress(i: int, n: int) -> None:
         print(f"\r  tracing fix commits: {i}/{n}", end="" if i < n else "\n", file=sys.stderr)
 
 
-def cmd_report(a: argparse.Namespace) -> int:
-    repo = os.path.abspath(a.repo)
+def _history(path: str, since: str | None):
+    repo = os.path.abspath(path)
     if not is_repo(repo):
-        print(f"Not a git repository: {repo}", file=sys.stderr)
-        return 2
+        raise GitError(f"Not a git repository: {repo}")
+    shallow, worktree = git(repo, "rev-parse", "--is-shallow-repository", "--is-inside-work-tree").splitlines()
+    if shallow == "true":
+        raise GitError("Shallow history can misattribute fixes. Use a full clone.")
+    if worktree == "true":
+        # Diff and blame paths are relative to the root, even when invoked in a subfolder.
+        repo = git(repo, "rev-parse", "--show-toplevel").removesuffix("\n")
     print(f"Reading history of {repo} ...", file=sys.stderr)
-    try:
-        commits = read_commits(repo, since=a.since)
-    except GitError:
-        commits = []  # e.g. a repo with no commits yet
+    return repo, read_commits(repo, since=since)
+
+
+def cmd_report(a: argparse.Namespace) -> int:
+    repo, commits = _history(a.repo, a.since)
     if not commits:
         print("No commits found.", file=sys.stderr)
         return 1
@@ -142,11 +148,12 @@ def cmd_replicate(a: argparse.Namespace) -> int:
         return out
 
     try:
-        if len({Path(f).resolve() for f in a.inputs}) != len(a.inputs):
+        paths = a.inputs + (a.pilot or [])
+        if len({Path(f).resolve() for f in paths}) != len(paths):
             raise ValueError("duplicate input file would count a repository twice")
         repos, pilots = load(a.inputs), load(a.pilot or [])
-        if len({r["repo"] for r in repos}) != len(repos):
-            raise ValueError("duplicate repo name in pool. Use --name for distinct repositories")
+        if len({r["repo"] for r in repos + pilots}) != len(paths):
+            raise ValueError("duplicate repo name across study inputs. Use --name for distinct repositories")
         prereg = Path(a.prereg).read_text(encoding="utf-8") if a.prereg else None
     except (ValueError, OSError) as e:
         print(f"circadian replicate: {e}", file=sys.stderr)
@@ -180,15 +187,7 @@ def github_utc(c) -> bool:
 def cmd_audit(a: argparse.Namespace) -> int:
     from .audit import build_sheet, sample_pairs
 
-    repo = os.path.abspath(a.repo)
-    if not is_repo(repo):
-        print(f"Not a git repository: {repo}", file=sys.stderr)
-        return 2
-    print(f"Reading history of {repo} ...", file=sys.stderr)
-    try:
-        commits = read_commits(repo, since=a.since)
-    except GitError:
-        commits = []
+    repo, commits = _history(a.repo, a.since)
     if not commits:
         print("No commits found.", file=sys.stderr)
         return 1
@@ -366,7 +365,7 @@ def _check(a: argparse.Namespace) -> int:
 
 HOOK = """#!/bin/sh
 # circadian pre-commit nudge (installed by `circadian install-hook`)
-PYTHONPATH="{pkg}${{PYTHONPATH:+:$PYTHONPATH}}" "{py}" -m circadian check . {tail}
+PYTHONPATH="{pkg}${{PYTHONPATH:+{sep}$PYTHONPATH}}" "{py}" -m circadian check . {tail}
 exit 0
 """
 
@@ -383,7 +382,8 @@ def cmd_install_hook(a: argparse.Namespace) -> int:
               "Add this line to it instead:\n  python3 -m circadian check .", file=sys.stderr)
         return 1
     pkg = str(Path(__file__).resolve().parent.parent)
-    target.write_text(HOOK.format(pkg=pkg, py=sys.executable, tail="--strict || exit 1" if a.strict else "|| true"), encoding="utf-8")
+    script = HOOK.format(pkg=pkg, py=sys.executable, sep=os.pathsep, tail="--strict || exit 1" if a.strict else "|| true")
+    target.write_bytes(script.encode("utf-8"))  # Keep the shebang and shell commands LF-only on Windows.
     target.chmod(0o755)
     print(f"Installed: {target}", file=sys.stderr)
     return 0
@@ -453,4 +453,8 @@ def main(argv: list[str] | None = None) -> int:
     d.set_defaults(fn=lambda a: __import__("circadian.demo", fromlist=["run_demo"]).run_demo(a.output, a.keep, a.open))
 
     a = ap.parse_args(argv)
-    return a.fn(a)
+    try:
+        return a.fn(a)
+    except GitError as e:
+        print(f"circadian {a.cmd}: {e}", file=sys.stderr)
+        return 2

@@ -62,7 +62,13 @@ def read_commits(repo: str, since: str | None = None, max_count: int | None = No
         args.append(f"--since-as-filter={since}")
     if max_count:
         args.append(f"--max-count={max_count}")
-    out = git(repo, *args)
+    try:
+        out = git(repo, *args)
+    except GitError as error:
+        # git log fails on an unborn branch. git() pins LC_ALL to C.
+        if str(error).endswith("does not have any commits yet"):
+            return []
+        raise
     commits = []
     fields = out.split("\0")
     for i in range(0, len(fields) - 7, 8):

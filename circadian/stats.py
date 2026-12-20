@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 
 from .gitdata import Commit
-from .szz import BOT
+from .szz import BOT, commit_time
 
 BLOCKS = [(0, 4), (4, 8), (8, 12), (12, 16), (16, 20), (20, 24)]
 BLOCK_NAMES = {
@@ -78,7 +78,7 @@ class Profile:
     excluded_recent: int
     excluded_bot: int = 0  # bot-authored commits, left out: the tracer never counts bot fixes either
     excluded_format: int = 0  # bulk reformat commits (black, isort...): blame looks through them, so they never get blamed
-    excluded_untraceable: int = 0  # commits whose files are all skipped by the tracer (docs, lock, data): never blamable
+    excluded_untraceable: int = 0  # commits with no traceable additions
     kept_shas: frozenset = frozenset()  # the commits these numbers are made of
 
     @property
@@ -159,8 +159,7 @@ def build_profile(commits: list[Commit], induced: dict[str, list[str]], who: str
     """Count commits and fix-inducing commits per hour.
 
     Left out of every number: commits newer than `settle_days` (nobody has had time to find their bugs yet),
-    commits by bots, bulk-format commits (`format_commits`), and commits in `untraceable` (all their files are ones the tracer skips, so they could never
-    be marked as needing a fix and would only make their hour look safer).
+    commits by bots, bulk-format commits (`format_commits`), and commits in `untraceable` (no traceable additions).
 
     "Size alone" and "who alone" expectations for a 4-hour block are computed with that block left out,
     so a real hour effect cannot leak into the rates that are meant to explain it away.
@@ -175,7 +174,7 @@ def build_profile(commits: list[Commit], induced: dict[str, list[str]], who: str
     for c in commits:
         if email and c.email != email:
             continue
-        if c.when > cutoff:
+        if commit_time(c) > cutoff:
             excluded += 1
         elif BOT.search(c.author) or BOT.search(c.email):
             bots += 1
