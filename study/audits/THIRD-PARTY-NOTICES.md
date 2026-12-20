@@ -2,9 +2,9 @@
 
 The three files in `study/audits/` quote short excerpts (blamed lines and diffs) from three open-source projects, so that a reader can check each hand label. Those excerpts stay under their original licenses. Circadian's MIT license covers only Circadian's own text: the pair headings, verdicts and reasons.
 
-The excerpts are quoted as they appear upstream, with line numbers. Nothing in them was changed. No project named here endorses Circadian.
+The excerpts are quoted as they appear upstream, with line numbers added. One change was made: in pair 20 of the TensorFlow sheet, an internal file path is replaced by `[internal path redacted]`, in both the quoted lines and the diff. No project named here endorses Circadian.
 
-Every quoted file was checked on 2026-12-19 at both commits each pair names, origin and fix: 60 pairs, 120 file reads, 0 failures. The excerpts come from each fix's parent, one commit before the fix, so they fall between the two versions checked. The file header was read where one exists. Files without a header (tests, schedules, notebooks, `setup.py`, and one Transformers module) fall under their project's top-level license below.
+Every quoted file was checked on 2026-12-19 at the exact version the quoted lines come from, the commit just before each fix. The quoted lines matched upstream in 59 of 60 pairs, and the remaining pair differs only by the redaction above. File headers were also read at the origin and fix commits. Files without a license header near the top (some tests, a schedule, a notebook, `setup.py`, and a few source files) fall under their project's top-level license below.
 
 | Sheet | Project | Pairs | License of every quoted file |
 |---|---|---:|---|

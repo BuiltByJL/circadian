@@ -13,13 +13,13 @@ python3 -m circadian check --profile study/repos/tensorflow__models.json --hour 
 python3 -m circadian check --profile study/repos/tensorflow__models.json --hour 10 -v
 ```
 
-These simulate two hours using the same [saved TensorFlow Models report](study/repos/tensorflow__models.json). Expect an optional review prompt at 2 AM and none at 10 AM. The checks took **0.135 s and 0.559 s** in a clean copy on macOS with Python 3.14.4 and Git 2.50.1.
+These simulate two hours using the same [saved TensorFlow Models report](study/repos/tensorflow__models.json). Expect an optional review prompt at 2 AM and none at 10 AM. Each check took **under a second** on the author's Mac.
 
 Why prompt at 2 AM? From midnight to 4 AM, 30 of 311 commits linked to later fixes. That's **9.6%** against **6.1%** overall. The same mix of contributors at other hours predicts **9.3%**, close to what we saw. The prompt uses the raw comparison. It ignores the contributor-adjusted estimate and does not inspect staged code.
 
 ## Optional synthetic demo
 
-The demo took **6.977 s** on the same machine while tests ran. Allow extra time for Git. A separate fixed-date report on this history took 9.213 s in that run and 117.529 s in an earlier run. Use a new folder next to this checkout. The generated Git history has a planted late-night pattern.
+The demo took between about 7 and 66 seconds on the author's Mac, depending on what else was running. Use a new folder next to this checkout. The generated Git history has a planted late-night pattern.
 
 ```bash
 python3 -m circadian demo --keep ../circadian-synthetic
