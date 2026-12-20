@@ -167,26 +167,16 @@ def blame_origins(repo: str, parent: str, path: str, spans: list[tuple[int, int]
     return None if found is None else {sha for sha, _, _ in found}
 
 
-class CommitSizes(dict[str, int]):
-    """Code churn by commit, including deletions even when no code was added."""
-
-    def __init__(self):
-        super().__init__()
-        self.no_additions: set[str] = set()
-
-
 def untraceable(sizes: dict[str, int]) -> set[str]:
-    """Commits with no added code lines have nothing for a later fix to blame."""
-    if isinstance(sizes, CommitSizes):
-        return sizes.no_additions.copy()
+    """Commits with no traceable lines (every file skipped, or nothing changed): they can never be blamed."""
     return {sha for sha, n in sizes.items() if n == 0}
 
 
-def commit_sizes(repo: str, docs_only: set[str] | None = None) -> CommitSizes:
+def commit_sizes(repo: str, docs_only: set[str] | None = None) -> dict[str, int]:
     """Lines added + deleted per non-merge commit, ignoring docs, lock and data files. One git call."""
     out = git(repo, "log", "--no-merges", "--numstat", "-M", "--ignore-submodules=all", "-z",
               "--no-show-signature", "--format=@%H")
-    sizes = CommitSizes()
+    sizes: dict[str, int] = {}
     sha = None
     records = iter(out.split("\0"))
     for record in records:
@@ -194,7 +184,6 @@ def commit_sizes(repo: str, docs_only: set[str] | None = None) -> CommitSizes:
         if line.startswith("@"):
             sha = line[1:].strip()
             sizes[sha] = 0
-            sizes.no_additions.add(sha)
             first_file = True
             continue
         parts = line.split("\t", 2)
@@ -211,8 +200,6 @@ def commit_sizes(repo: str, docs_only: set[str] | None = None) -> CommitSizes:
             first_file = False
             if not skipped and parts[0].isdigit() and parts[1].isdigit():
                 sizes[sha] += int(parts[0]) + int(parts[1])
-                if int(parts[0]) > 0:
-                    sizes.no_additions.discard(sha)
     return sizes
 
 

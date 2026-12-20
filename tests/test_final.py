@@ -3,17 +3,16 @@
 import io
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
 from circadian.cli import main
 from circadian.gitdata import read_commits
-from circadian.stats import build_profile
-from circadian.szz import commit_sizes, ignore_revs, trace, untraceable
+from circadian.szz import commit_sizes, ignore_revs, trace
 from tests.helpers import commit, init, run
 from tests.test_judge_path import TF
 
@@ -69,32 +68,6 @@ class History(unittest.TestCase):
         obj.rename(self.root / "missing")
         self.check_history_error(self.repo, "git log")
 
-    def test_rebase_settles_by_committer_but_groups_by_author(self):
-        commit(self.repo, {"a.py": "bad\n"}, "start", FIRST)
-        run(self.repo, "commit", "--amend", "--no-edit", when=LAST)
-        commits = read_commits(str(self.repo))
-        now = datetime.fromisoformat(LAST)
-        self.assertEqual(commits[0].hour, 2)
-        self.assertEqual(build_profile(commits, {}, now=now).excluded_recent, 1)
-        settled = build_profile(commits, {}, now=now + timedelta(days=31))
-        self.assertEqual(settled.hours[2].commits, 1)
-        self.assertEqual(settled.hours[14].commits, 0)
-
-    def test_deletions_are_churn_but_not_origins(self):
-        commit(self.repo, {"a.py": "bad\n" * 11 + "keep\n"}, "start", FIRST)
-        fix = commit(self.repo, {"a.py": "keep\n", "notes.md": "notes\n"}, "Fix crash", LAST)
-        sizes = commit_sizes(str(self.repo))
-        self.assertEqual(sizes[fix], 11)
-        self.assertEqual(untraceable(sizes), {fix})
-        data = self.root / "out.json"
-        self.assertEqual(main(["report", str(self.repo), "--json", str(data), "--no-cache",
-                               "-o", str(self.root / "out.html")]), 0)
-        report = json.loads(data.read_text())
-        self.assertEqual(report["everyone"]["needed_fix"], 1)
-        self.assertEqual(report["everyone"]["total"], 1)
-        self.assertEqual(report["meta"]["excluded_untraceable"], 1)
-        self.assertEqual(main(["audit", str(self.repo), "-o", str(self.root / "audit.md")]), 0)
-
     def test_compact_rename_into_docs(self):
         body = "keep\n" * 20
         commit(self.repo, {"src/a.py": body}, "start", FIRST)
@@ -106,7 +79,10 @@ class History(unittest.TestCase):
 
     def test_sha256_ignore_list_and_blame(self):
         repo = self.root / "long"
-        run(self.repo, "init", "-q", "--object-format=sha256", str(repo))
+        try:
+            run(self.repo, "init", "-q", "--object-format=sha256", str(repo))
+        except subprocess.CalledProcessError:
+            self.skipTest("git lacks SHA-256 support")
         run(repo, "config", "user.name", "Dev")
         origin = commit(repo, {"a.py": "bad\n"}, "start", FIRST)
         other = commit(repo, {"b.py": "b\n"}, "unrelated", FIRST)

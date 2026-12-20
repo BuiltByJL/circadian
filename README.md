@@ -125,7 +125,7 @@ Additional AI reviews after the study used 20 pairs per repo, seed 2029. [Sheets
 python3 -m unittest discover -s tests -t .
 ```
 
-The 145 tests include throwaway repos with exact timestamps, unusual filenames, large edits, empty histories and damaged caches. Allow several minutes, especially on Windows or a mounted drive. The [workflow](.github/workflows/tests.yml) targets Python 3.9 through 3.13.
+The 153 tests include throwaway repos with exact timestamps, unusual filenames, large edits, empty histories and damaged caches. Allow several minutes, especially on Windows or a mounted drive. The [workflow](.github/workflows/tests.yml) targets Python 3.9 through 3.13.
 
 ## Credits and AI use
 
