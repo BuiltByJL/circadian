@@ -58,7 +58,9 @@ The report is `circadian-circadian-synthetic.html` for this example. The hook us
 
 Longer wedges show higher link rates. Faint wedges have fewer commits. The green arc marks the four-hour block with a lower rate. “Safer” and “riskier” only refer to traced link rates.
 
-The [saved Flask pilot](study/pilot/flask.json) is dated Dec 9, 2026. It records 3,832 non-merge commits. It excludes 1,515 with no counted lines, 150 bot matches and 10 formatting matches. It examined **365 possible fixes**. In total **287 of 2,157** counted commits linked to later fixes. These are the pilot counts used throughout this release. The file contains aggregates. It cannot verify an individual fix or a later rerun.
+At [pallets/flask](https://github.com/pallets/flask/commit/49943b5a9441) commit `49943b5a`, the Dec 19 rerun with `--max-fixes 100000 --anon --no-cache` matched the [saved pilot](study/pilot/flask.json) on every rate and count they share. The [rerun's own numbers](study/pilot/flask-2026-12-19.json) are saved too, including the two counts the older file lacks. It took about 20 to 35 seconds on one Mac.
+
+Of 3,832 non-merge commits, the tool excluded 1,515 with no counted lines, 150 bot matches and 10 formatting matches. It examined **365 possible fixes**. Of those, **216** linked to at least one counted commit. One file hit the 60-line limit. In total **287 of 2,157** counted commits linked to later fixes.
 
 | Time of day | Commits | Linked to later fix | 95% range | Size alone predicts | Who alone predicts | Verdict |
 |---|---:|---:|---:|---:|---:|---|
@@ -71,6 +73,20 @@ The [saved Flask pilot](study/pilot/flask.json) is dated Dec 9, 2026. It records
 | **All** | **2,157** | **13%** | | | | |
 
 No four-hour block had a clearly higher rate. The lower 4 to 8 AM rate is exploratory because the six block comparisons are unadjusted. One hour, 5 to 6 PM, exceeded the overall rate even after adjusting for 24 comparisons (27 of 116, 23%). Its four-hour block did not.
+
+For an example, compare `71e10be2` and `92ce20ee` in Flask. The first was timestamped 3:08 AM local time. The second touched its lines nine full days later.
+
+## How accurate is the tracer?
+
+Claude, a single AI reader per sample, classified pairs sampled with at most one origin per fix. The denominator includes only decided pairs. In v3, **17 of 48** were labelled likely bug origins, with two more undecided out of 50. This estimates precision on that sample. It cannot measure missed bugs or prove the labels correct.
+
+| Tracer version | Decided pairs | Labelled likely | 95% range |
+|---|---:|---:|---:|
+| v1 (first build) | 46 | 24% | 14%-38% |
+| v2 (skip changelogs, ignore whitespace and bulk reformats) | 48 | 42% | 29%-56% |
+| **v3 (also follow code moved between files)** | **48** | **35%** | **23%-50%** |
+
+The [study notes](study/prereg-and-skips.md) describe the decision to stop tuning at v3. The intervals reflect sampling uncertainty only. Close calls could move the v3 number between about 31% and 42%. The original Flask sheets are private, so readers cannot check this table. For your own repo, see [the audit instructions](docs/USAGE.md#check-the-tracer-yourself).
 
 ## Did the 2011 midnight effect hold up? A re-test on 9 repos
 
@@ -90,9 +106,9 @@ I² was 53%, suggesting variation across projects. The separate Flask pilot gave
 
 PostgreSQL had 19 counted midnight commits and hackingtool had 5. Both stayed outside the primary pool. PostgreSQL's window included 1,255 commits before exclusions, 893 counted. Its window began in August 2026, transformers in September and home-assistant in October. These short windows allow less follow-up.
 
-## How accurate is the tracer?
+## Tracer checks you can repeat
 
-The three public sheets show how often an AI reader labelled a sampled link a likely bug origin. One reader can be wrong. The intervals cover sampling uncertainty only. These checks cannot measure missed bugs. The private Flask labels and comparisons across tracer versions are UNVERIFIED. See the [study notes](study/prereg-and-skips.md) and [instructions for your own audit](docs/USAGE.md#check-the-tracer-yourself).
+The three public sheets show how often an AI reader labelled a sampled link a likely bug origin. One reader can be wrong. The intervals cover sampling uncertainty only. These checks cannot measure missed bugs. See the [study notes](study/prereg-and-skips.md) and [instructions for your own audit](docs/USAGE.md#check-the-tracer-yourself).
 
 Each [audit sheet](study/) records 20 pairs drawn with seed 2029.
 
@@ -101,6 +117,8 @@ Each [audit sheet](study/) records 20 pairs drawn with seed 2029.
 | tensorflow/models | 25% (5/20) | 11%-47% |
 | postgres/postgres | 30% (6/20) | 15%-52% |
 | huggingface/transformers | 40% (8/20) | 22%-61% |
+
+So the tracer looks right about 1 time in 3 on other repos too. A noisy tracer blurs real differences toward "no difference", so this re-test can't rule out a small midnight effect. It only suggests that a large, easy-to-see one isn't there.
 
 ## How it works
 
@@ -112,7 +130,11 @@ Each [audit sheet](study/) records 20 pairs drawn with seed 2029.
 
 **Changes since the saved study.** New reports skip Git's standard quoted revert subjects when looking for fixes and ignore submodule pointers when counting lines. The saved results have not been recalculated. Fix words are English. A subject like `fix: 修复崩溃` matches, while `修复崩溃` alone does not. Co-author trailers do not add extra observations.
 
-**Clock limits.** Hours use the recorded author time. Days between commits in the examples use committer timestamps. Squashes and rebases can alter timestamps. In the saved study, 402 transformers and 214 home-assistant commits matched the GitHub committer and UTC heuristic. The author's local hour may differ.
+**A pattern, not a cause.** Late-night commits can differ in other ways too, such as deadline rushes. The size and author checks cover two of those, not all of them.
+
+**People.** Use `--anon` before you share a report. A per-person rate is easy to misread as a judgement of that person.
+
+**Clock limits.** A commit made on a server set to UTC records UTC. Hours use the recorded author time. Days between commits in the examples use committer timestamps. Squashes and rebases can alter timestamps. In the saved study, 402 transformers and 214 home-assistant commits matched the GitHub committer and UTC heuristic. The author's local hour may differ.
 
 **Reminder.** A matching personal profile with at least 20 commits in the block takes priority. Otherwise the hook uses the repo rate. Only the top five contributors by commit count are profiled by default. Use `--people 0` for repo-only checks. `--strict` can block commits. A missing or unreadable cache skips the hook check.
 
@@ -128,6 +150,6 @@ The tests include throwaway repos with exact timestamps, unusual filenames, larg
 
 ## Credits and AI use
 
-Built for GenHacks Open 2026. The first commit is dated Dec 9, 2026. The following AI credits are self-reported and UNVERIFIED. Anthropic Claude proposed the idea, wrote most of the code, tests and documentation, ran the study and labelled the samples. OpenAI Codex tested the tool, fixed bugs, added saved-report replay and revised the documentation. Circadian uses Python's standard library and Git. It needs no AI service to run.
+Built by Jayden Ling for GenHacks Open 2026. The first commit is dated Dec 9, 2026. Anthropic Claude proposed the idea, wrote most of the code, tests and documentation, ran the study and labelled the samples. OpenAI Codex tested the tool, fixed bugs, added saved-report replay and revised the documentation. Circadian uses Python's standard library and Git. It needs no AI service to run.
 
 [MIT License](LICENSE)

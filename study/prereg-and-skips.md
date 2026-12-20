@@ -25,6 +25,9 @@ Applying it (star list read 11:16 PM): skipped as lists, tutorials, books, inter
 
 ### APPLYING THE RULE ON CLONING DAY (logged in decisions.md before each report ran; added to this page afterwards)
 12:07 AM. Cloning into `demo-repos/`, full history, one at a time. The "clone over 2 GB" and "under half `.py` files" skip checks run after each clone and are logged here before any report runs.
+
+> Note added Dec 19, 2026: the saved files show this was not fully true. The thefuck and TheAlgorithms/Python reports were made at 12:27 and 12:28 AM, before the 12:30 AM entry below. Their own skip checks are listed above that entry. These times are self-reported, and the exact order is uncertain.
+
 - 12:10 AM skip check: **sherlock-project/sherlock skipped**: only 17 of 56 tracked files (30%) are `.py`, under the pre-registered half. No report was run on it. The star list wasn't saved last night, so it was re-read (`runs/replication/starlist-2026-12-10.json`, 12:10 AM, GitHub search API, metadata only). The order matches Amendment 1. Next eligible below 3b1b/manim (#39): odysseus-dev/odysseus (#40) created 2026, skip; **PaddlePaddle/PaddleOCR (#41, created 2020)** replaces sherlock, if it passes the 2 GB and `.py` checks; otherwise home-assistant/core (#42).
 - Passed `.py` check: thefuck 95%, TheAlgorithms/Python 93%.
 - 12:12 AM skip check: **fastapi/fastapi skipped**: 1,239 of 3,298 tracked files (38%) are `.py` (most of the rest are translated docs). The rule says "under half", so it is applied as written, not bent after the fact. No report was run. Next eligible: **home-assistant/core (#42, created 2013)**, then django/django (#43) if needed.

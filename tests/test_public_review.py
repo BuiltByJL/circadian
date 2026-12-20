@@ -38,9 +38,17 @@ class PublicReview(unittest.TestCase):
         first = readme.split("```bash")[1].split("```")[0]
         self.assertEqual(first.count("check --profile"), 2)
         self.assertNotIn("circadian demo", first)
-        self.assertNotIn("Dec 19 rerun", readme)
-        self.assertNotIn("71e10be2", readme)
-        self.assertNotIn("17 of 48", readme)
+        # The Dec 19 rerun is claimed only because its saved numbers are public.
+        rerun = json.loads((ROOT / "study/pilot/flask-2026-12-19.json").read_text())
+        self.assertIn("(study/pilot/flask-2026-12-19.json)", readme)
+        self.assertEqual((rerun["meta"]["fixes"], rerun["meta"]["linked_fixes"], rerun["meta"]["limited_files"]), (365, 216, 1))
+        self.assertEqual((rerun["everyone"]["needed_fix"], rerun["everyone"]["total"]), (287, 2157))
+        self.assertIn("**216** linked", readme)
+        self.assertIn("**287 of 2,157**", readme)
+        # The Flask accuracy sheets are private, so the README must say so.
+        self.assertIn("**17 of 48**", readme)
+        self.assertIn("private, so readers cannot check this table", readme)
+        self.assertNotIn("all three tracer versions", readme)
         self.assertIn("0d4cc46", readme)
         self.assertNotIn("<clone>", (ROOT / "study/README.md").read_text())
         guide = (ROOT / "docs/USAGE.md").read_text()

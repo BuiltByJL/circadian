@@ -11,8 +11,9 @@ This folder holds the inputs behind the re-test in the main [README](../README.m
 | [`prereg-and-skips.md`](prereg-and-skips.md) | The pre-registration, its amendment, the cloning-day skip log, and the changes made after the rules were written. Personal details were redacted and wording edited here and in the archived HTML. |
 | `repos/*.json` | The 9 per-repo results, written by `report --max-fixes 400 --anon --json`. No names or emails: the `people` object is empty in every file. |
 | `pilot/flask.json` | The Flask pilot (`report --max-fixes 100000 --anon --json`). Shown, never pooled. |
+| `pilot/flask-2026-12-19.json` | The same Flask run repeated on Dec 19, 2026 at Flask commit `49943b5a9441`, with two extra counts the pilot file lacks. Not pooled. |
 | `study-2026-12-10.html`, `.json` | The study page and its numbers, from Dec 10. The HTML title and caveat have been updated. The numbers are unchanged. |
-| `audits/*.md` | The extra tracer hand-checks (20 random pairs each, seed 2029) for tensorflow/models, postgres and transformers. Labelled by Claude, an AI reader, not a human. Not pre-registered. |
+| `audits/*.md` | The extra tracer hand-checks (20 random pairs each, seed 2029) for tensorflow/models, postgres and transformers. Labelled by Claude, an AI reader, not a human. Not pre-registered. One internal path in the tensorflow/models sheet is redacted. |
 
 ## Recompute the pooled numbers
 
