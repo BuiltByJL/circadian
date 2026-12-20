@@ -74,7 +74,7 @@ Of 3,832 non-merge commits, the tool excluded 1,515 with no counted lines, 150 b
 
 No four-hour block had a clearly higher rate. The lower 4 to 8 AM rate is exploratory because the six block comparisons are unadjusted. One hour, 5 to 6 PM, exceeded the overall rate even after adjusting for 24 comparisons (27 of 116, 23%). Its four-hour block did not.
 
-For an example, compare `71e10be2` and `92ce20ee` in Flask. The first was timestamped 3:08 AM local time. The second touched its lines nine full days later.
+For an example, compare [`71e10be2`](https://github.com/pallets/flask/commit/71e10be28665eee6a919045f9e5d8773508dc756) and [`92ce20ee`](https://github.com/pallets/flask/commit/92ce20eeacf5de24803abaf70a3658806fa4d74f) in Flask. The first was timestamped 3:08 AM local time. The second touched its lines nine full days later.
 
 ## How accurate is the tracer?
 
@@ -86,7 +86,7 @@ Claude, a single AI reader per sample, classified pairs sampled with at most one
 | v2 (skip changelogs, ignore whitespace and bulk reformats) | 48 | 42% | 29%-56% |
 | **v3 (also follow code moved between files)** | **48** | **35%** | **23%-50%** |
 
-The [study notes](study/prereg-and-skips.md) describe the decision to stop tuning at v3. The intervals reflect sampling uncertainty only. Close calls could move the v3 number between about 31% and 42%. The original Flask sheets are private, so readers cannot check this table. For your own repo, see [the audit instructions](docs/USAGE.md#check-the-tracer-yourself).
+The [study notes](study/prereg-and-skips.md) describe the decision to stop tuning at v3. The intervals reflect sampling uncertainty only. By our own recount, close calls could move the v3 number between about 31% and 42%. The original Flask sheets are private, so readers cannot check this table or that range. For your own repo, see [the audit instructions](docs/USAGE.md#check-the-tracer-yourself).
 
 ## Did the 2011 midnight effect hold up? A re-test on 9 repos
 
@@ -118,7 +118,7 @@ Each [audit sheet](study/) records 20 pairs drawn with seed 2029.
 | postgres/postgres | 30% (6/20) | 15%-52% |
 | huggingface/transformers | 40% (8/20) | 22%-61% |
 
-So the tracer looks right about 1 time in 3 on other repos too. A noisy tracer blurs real differences toward "no difference", so this re-test can't rule out a small midnight effect. It only suggests that a large, easy-to-see one isn't there.
+So the AI reader judged about 1 sampled link in 3 a likely bug origin on these repos. The re-test finds no clear midnight difference in **traced links**. It can't show how often real bugs start at midnight, because we don't know whether the tracer's mistakes vary by hour or in which direction.
 
 ## How it works
 
@@ -128,7 +128,7 @@ So the tracer looks right about 1 time in 3 on other repos too. A noisy tracer b
 4. Compare each four-hour block with the overall rate using 95% Wilson intervals. Fewer than 20 commits means too little data. The hourly high-rate check adjusts for 24 comparisons. The report's “later needed a fix” label means a traced link.
 5. Estimate rates separately from size bands and author mix using other hours. Authors with fewer than 20 outside commits share a rate. These comparisons give context. Neither changes the raw alert threshold.
 
-**Changes since the saved study.** New reports skip Git's standard quoted revert subjects when looking for fixes and ignore submodule pointers when counting lines. The saved results have not been recalculated. Fix words are English. A subject like `fix: 修复崩溃` matches, while `修复崩溃` alone does not. Co-author trailers do not add extra observations.
+**Changes since the saved study.** New reports skip Git's standard quoted revert subjects when looking for fixes and ignore submodule pointers when counting lines. They also skip fewer commits as formatting: a subject that only mentions `black` or `prettier` is now kept unless it describes running or applying them. The effect of these changes on the saved results is UNVERIFIED. The saved results have not been recalculated. Fix words are English. A subject like `fix: 修复崩溃` matches, while `修复崩溃` alone does not. Co-author trailers do not add extra observations.
 
 **A pattern, not a cause.** Late-night commits can differ in other ways too, such as deadline rushes. The size and author checks cover two of those, not all of them.
 

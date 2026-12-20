@@ -83,4 +83,4 @@ For a study project, substitute a full clone at the chosen revision and change t
 
 With the current CLI, `--as-of 2026-12-10` anchors the 30-day settling period at midnight UTC. It applies to author timestamps. It does not rewind Git or remove later fixes. Pin the revision separately. The date here is an example. The saved `made` timestamps lack a UTC offset and do not establish the exact cutoff. Older versions lack this flag.
 
-Use the saved inputs above for the published estimates. Fresh upstream reruns and exact historical cutoffs are UNVERIFIED. New reports also handle quoted revert subjects and submodule pointers differently. No saved result has been recalculated.
+Use the saved inputs above for the published estimates. Fresh upstream reruns and exact historical cutoffs are UNVERIFIED. New reports also handle quoted revert subjects, submodule pointers and commit subjects that mention `black` or `prettier` differently. No saved result has been recalculated.

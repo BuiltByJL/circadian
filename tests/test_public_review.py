@@ -47,7 +47,7 @@ class PublicReview(unittest.TestCase):
         self.assertIn("**287 of 2,157**", readme)
         # The Flask accuracy sheets are private, so the README must say so.
         self.assertIn("**17 of 48**", readme)
-        self.assertIn("private, so readers cannot check this table", readme)
+        self.assertIn("private, so readers cannot check this table or that range", readme)
         self.assertNotIn("all three tracer versions", readme)
         self.assertIn("0d4cc46", readme)
         self.assertNotIn("<clone>", (ROOT / "study/README.md").read_text())
