@@ -2,7 +2,7 @@
 
 The repo is invented here with a planted late-night bug pattern, so a first-time viewer can see what a
 clear signal looks like and watch the pre-commit nudge fire. Its numbers are not findings about real people.
-The history is written with `git fast-import`, so it takes about a second.
+The history is written with `git fast-import`. Tracing it may take a minute or more.
 """
 
 from __future__ import annotations
@@ -88,21 +88,23 @@ def run_demo(out: str | None, keep: str | None, open_browser: bool) -> int:
     print(f"\n1) Built a synthetic repo with {n} commits: {base}\n")
     print("2) Looking for earlier commits linked to possible fixes (git blame)...")
     html_out = out or "circadian-demo-SYNTHETIC.html"
-    args = argparse.Namespace(repo=str(base), output=html_out, name="SYNTHETIC demo repo", since=None,
+    args = argparse.Namespace(repo=str(base), demo_repo=str(base), output=html_out, name="SYNTHETIC demo repo",
+                              since=None, as_of=None,
                               max_fixes=100000, settle_days=30, people=0, anon=True, json=None, no_cache=False)
     rc = cmd_report(args)
     if rc:
         return rc
     cache = json.loads((base / ".git" / CACHE).read_text(encoding="utf-8"))
-    print("\n3) The pre-commit nudge, as if you committed at 2 AM:")
+    print("\n3) The optional review prompt, as if you committed at 2 AM:")
     risky, msg = check_message(cache, None, 2)
     print(msg if risky else "   " + msg)
     _, msg = check_message(cache, None, 10)
     print("   ...and at 10 AM: " + msg.strip())
     page = Path(html_out).resolve()
     print(f"\n4) Open the report: {page.as_uri()}")
-    print("\nNow try it on a real repo:")
-    print("   python3 -m circadian report /path/to/your/repo --anon")
+    print("The report includes the synthetic repo path. Check it before sharing.")
+    if not keep:
+        print("This repo is temporary. Use --keep with a new directory to keep a future demo.")
     if open_browser:
         import webbrowser
 

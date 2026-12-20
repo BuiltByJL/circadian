@@ -9,8 +9,9 @@ import os
 import re
 import sys
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
+from shlex import quote
 
 from . import __version__
 from .gitdata import GitError, git, is_repo, read_commits
@@ -46,6 +47,20 @@ def _history(path: str, since: str | None):
     return repo, read_commits(repo, since=since)
 
 
+def _as_of(value: str) -> datetime:
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        raise argparse.ArgumentTypeError("expected YYYY-MM-DD")
+    return datetime.fromisoformat(value).replace(tzinfo=timezone.utc)
+
+
+def _diff_note(skipped: int) -> str:
+    if not skipped:
+        return ""
+    note = f"{plural(skipped, 'failed diff')} skipped"
+    print(f"circadian: {note}. Links may be missing.", file=sys.stderr)
+    return note
+
+
 def cmd_report(a: argparse.Namespace) -> int:
     repo, commits = _history(a.repo, a.since)
     if not commits:
@@ -58,13 +73,16 @@ def cmd_report(a: argparse.Namespace) -> int:
     if res.window_start is not None:
         commits = [c for c in commits if commit_time(c) > res.window_start]
     skip = untraceable(sizes)
-    everyone = build_profile(commits, res.induced, settle_days=a.settle_days, sizes=sizes, untraceable=skip,
+    as_of = a.as_of
+    everyone = build_profile(commits, res.induced, settle_days=a.settle_days, now=as_of,
+                             sizes=sizes, untraceable=skip,
                              format_commits=res.format_shas)
     n_people = 5 if a.people is None else a.people
     top = Counter(c.email for c in commits).most_common(n_people)
     people = []
     for email, _ in top:
-        p = build_profile(commits, res.induced, who=email, email=email, settle_days=a.settle_days, untraceable=skip,
+        p = build_profile(commits, res.induced, who=email, email=email, settle_days=a.settle_days,
+                          now=as_of, untraceable=skip,
                           format_commits=res.format_shas)
         if p.total >= MIN_COMMITS:
             people.append(p)
@@ -74,13 +92,20 @@ def cmd_report(a: argparse.Namespace) -> int:
             "counted": everyone.total, "excluded_untraceable": everyone.excluded_untraceable, "excluded_bot": everyone.excluded_bot,
             "excluded_format": everyone.excluded_format,
             "github_utc": sum(1 for c in commits if c.sha in everyone.kept_shas and github_utc(c))}
+    meta["skipped_diffs"] = res.skipped
+    if as_of:
+        meta["as_of"] = as_of.date().isoformat()
     if skip - docs_only:
         meta["has_other_untraceable"] = True
     if res.window_start is not None:
         meta["window_note"] = (f" (only the newest fixes, so stats cover commits since "
-                               f"{res.window_start.strftime('%b %Y')}: {len(commits)} commits)")
+                               f"{res.window_start.strftime('%b %Y')}: {plural(len(commits), 'commit')})")
     if res.blame_failures:
-        meta["fail_note"] = f"; {res.blame_failures} files could not be blamed and were skipped"
+        meta["fail_note"] = f". Blame failed for {plural(res.blame_failures, 'file')}"
+    if res.skipped:
+        meta["fail_note"] = meta.get("fail_note", "") + ". " + _diff_note(res.skipped)
+    if as_of:
+        meta["window_note"] = meta.get("window_note", "") + f". Settling date {meta['as_of']} at 00:00 UTC"
     if res.limited_files:
         meta["limited_files"] = res.limited_files
         meta["fail_note"] = meta.get("fail_note", "") + (
@@ -94,7 +119,8 @@ def cmd_report(a: argparse.Namespace) -> int:
     if a.anon:
         for example in examples:
             example["subject"] = example["fix_subject"] = "[subject hidden]"
-    out.write_text(render(name, everyone, meta, shown if n_people and not hide_people else None, examples), encoding="utf-8")
+    out.write_text(render(name, everyone, meta, shown if n_people and not hide_people else None, examples,
+                          demo_repo=getattr(a, "demo_repo", None)), encoding="utf-8")
     cache = {
         "version": __version__,
         "made": datetime.now().isoformat(timespec="seconds"),
@@ -110,12 +136,12 @@ def cmd_report(a: argparse.Namespace) -> int:
         public = dict(cache, people={} if hide_people else {s.who: s.to_dict() for s in shown}) if a.anon else cache
         Path(a.json).write_text(json.dumps(public, indent=1), encoding="utf-8")
     print(f"Report written: {out.resolve()}", file=sys.stderr)
-    counts = (f"{everyone.needed_fix} of {everyone.total} counted commits linked to a later fix "
+    counts = (f"{everyone.needed_fix} of {plural(everyone.total, 'counted commit')} linked to a later fix "
               f"({pct(everyone.baseline)})." if everyone.total else "No counted commits. Rate unavailable.")
-    print(f"{plural(len(all_commits), 'commit')} read, {len(res.fix_commits)} possible fixes examined, "
+    print(f"{plural(len(all_commits), 'commit')} read, {plural(len(res.fix_commits), 'possible fix')} examined, "
           f"{len(linked)} linked to counted commits. {counts}")
     for b in everyone.blocks:
-        print(f"  {b.label:<14} {b.commits:>6} commits  {pct(b.rate) if b.commits else '-':>6}  "
+        print(f"  {b.label:<14} {b.commits:>6} {'commit' if b.commits == 1 else 'commits':<7}  {pct(b.rate) if b.commits else '-':>6}  "
               f"{b.verdict(everyone.baseline, MIN_COMMITS)}")
     return 0
 
@@ -193,12 +219,13 @@ def cmd_audit(a: argparse.Namespace) -> int:
         return 1
     pairs: list = []
     res = trace(repo, commits, max_fixes=a.max_fixes, progress=_progress, pairs=pairs)
+    _diff_note(res.skipped)
     sizes = commit_sizes(repo)
     kept_commits = commits
     if res.window_start is not None:
         kept_commits = [c for c in commits if commit_time(c) > res.window_start]
     # same exclusions as `report`: only commits the statistics counted can be an origin
-    everyone = build_profile(kept_commits, res.induced, settle_days=a.settle_days, sizes=sizes,
+    everyone = build_profile(kept_commits, res.induced, settle_days=a.settle_days, now=a.as_of, sizes=sizes,
                              untraceable=untraceable(sizes), format_commits=res.format_shas)
     pairs = [p for p in pairs if p["origin"] in everyone.kept_shas]
     if not pairs:
@@ -207,9 +234,12 @@ def cmd_audit(a: argparse.Namespace) -> int:
     sample = sample_pairs(pairs, a.n, a.seed)
     name = a.name or Path(repo).name
     out = Path(a.output or f"circadian-audit-{name}.md")
-    out.write_text(build_sheet(repo, name, sample, {c.sha: c for c in commits}, len(pairs), a.seed, a.max_fixes),
-                   encoding="utf-8")
-    print(f"Audit sheet written: {out.resolve()} ({len(sample)} pairs of {len(pairs)})", file=sys.stderr)
+    sheet = build_sheet(repo, name, sample, {c.sha: c for c in commits}, len(pairs), a.seed, a.max_fixes)
+    if a.as_of:
+        sheet += f"\nSettling date {a.as_of.date()} at 00:00 UTC, {plural(a.settle_days, 'day')} excluded.\n"
+    out.write_text(sheet, encoding="utf-8")
+    print("Private subjects, filenames, source and diffs. Save outside the checkout.", file=sys.stderr)
+    print(f"Audit sheet written: {out.resolve()} ({plural(len(sample), 'pair')} of {len(pairs)})", file=sys.stderr)
     return 0
 
 
@@ -312,7 +342,8 @@ def check_message(cache: dict, email: str | None, hour: int) -> tuple[bool, str]
         f"  In {whose} history, {block.needed_fix} of {block.commits} commits linked to possible fixes.\n"
         f"  {pct(block.rate)} vs {pct(profile.baseline)} average ({ratio:.1f}x as often).\n"
         f"{context}"
-        "  Exploratory signal. Review git diff --staged and run tests.\n"
+        "  The trigger uses raw rates and ignores the contributor-adjusted estimate.\n"
+        "  Optional review: inspect git diff --staged and consider running tests.\n"
     )
     return True, msg
 
@@ -335,13 +366,11 @@ def _check(a: argparse.Namespace) -> int:
         email = None
     else:
         repo = os.path.abspath(a.repo)
-        try:
-            path = _git_dir(repo) / CACHE
-        except GitError:
-            return 0  # never break a commit because of us
+        path = _git_dir(repo) / CACHE  # cmd_check reports Git errors only with -v
         if not path.exists():
             if a.verbose:
-                print("circadian: no profile yet. Run `circadian report .` first.", file=sys.stderr)
+                print("circadian: no profile yet. From the Circadian folder, run\n"
+                      f"  python3 -m circadian report {quote(repo)} --anon", file=sys.stderr)
             return 0
         cache = json.loads(path.read_text(encoding="utf-8"))
         try:
@@ -365,27 +394,35 @@ def _check(a: argparse.Namespace) -> int:
 
 HOOK = """#!/bin/sh
 # circadian pre-commit nudge (installed by `circadian install-hook`)
-PYTHONPATH="{pkg}${{PYTHONPATH:+{sep}$PYTHONPATH}}" "{py}" -m circadian check . {tail}
+{command}
 exit 0
 """
 
 
 def cmd_install_hook(a: argparse.Namespace) -> int:
     repo = os.path.abspath(a.repo)
-    hooks = Path(git(repo, "rev-parse", "--git-path", "hooks").strip())  # respects worktrees and core.hooksPath
-    if not hooks.is_absolute():
-        hooks = Path(repo) / hooks
-    hooks.mkdir(parents=True, exist_ok=True)
+    hooks = Path(repo) / git(repo, "rev-parse", "--git-path", "hooks").removesuffix("\n")
+    common = Path(repo) / git(repo, "rev-parse", "--git-common-dir").removesuffix("\n")
     target = hooks / "pre-commit"
+    if target.is_symlink() or not hooks.resolve().is_relative_to(common.resolve()):
+        print("Circadian hooks contain absolute installation paths. Check core.hooksPath. "
+              "Install only inside Git's metadata directory without a pre-commit symlink.",
+              file=sys.stderr)
+        return 1
+    pkg = quote(str(Path(__file__).resolve().parent.parent))
+    tail = "--strict || exit 1" if a.strict else "|| true"
+    command = (f'PYTHONPATH={pkg}"${{PYTHONPATH:+{os.pathsep}$PYTHONPATH}}" '
+               f'{quote(sys.executable)} -m circadian check . {tail}')
     if target.exists() and not a.force:
         print(f"A pre-commit hook already exists at {target}. Not touching it. "
-              "Add this line to it instead:\n  python3 -m circadian check .", file=sys.stderr)
+              "For a private shell hook, add this line once before its final exit. "
+              f"To uninstall, remove just that line.\n  {command}", file=sys.stderr)
         return 1
-    pkg = str(Path(__file__).resolve().parent.parent)
-    script = HOOK.format(pkg=pkg, py=sys.executable, sep=os.pathsep, tail="--strict || exit 1" if a.strict else "|| true")
+    hooks.mkdir(parents=True, exist_ok=True)
+    script = HOOK.format(command=command)
     target.write_bytes(script.encode("utf-8"))  # Keep the shebang and shell commands LF-only on Windows.
     target.chmod(0o755)
-    print(f"Installed: {target}", file=sys.stderr)
+    print(f"Installed: {target}\nTo uninstall, remove this file if it is still unchanged.", file=sys.stderr)
     return 0
 
 
@@ -408,11 +445,11 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--no-cache", action="store_true", help="don't save the profile inside .git/")
     r.set_defaults(fn=cmd_report)
 
-    c = sub.add_parser("check", help="warn if now is a risky hour (used by the hook)")
+    c = sub.add_parser("check", help="suggest an optional review based on historical link rates")
     c.add_argument("repo", nargs="?", default=".")
     c.add_argument("--profile", help="replay a saved report JSON using repo totals, without opening a repo")
     c.add_argument("--hour", type=int, choices=range(24), metavar="H", help="pretend it is this hour (0-23)")
-    c.add_argument("--strict", action="store_true", help="exit 1 at risky hours (blocks the commit)")
+    c.add_argument("--strict", action="store_true", help="exit 1 when prompted (blocks the commit)")
     c.add_argument("-v", "--verbose", action="store_true")
     c.set_defaults(fn=cmd_check)
 
@@ -439,14 +476,17 @@ def main(argv: list[str] | None = None) -> int:
     u.add_argument("--since", help="same as report")
     u.add_argument("--settle-days", type=int, default=30, help="same as report (default 30)")
     u.add_argument("--name", help="name shown in the sheet")
-    u.add_argument("-o", "--output", help="default circadian-audit-<repo>.md")
+    u.add_argument("-o", "--output", help="save outside the checkout (default circadian-audit-<repo>.md)")
+    for parser in (r, u):
+        parser.add_argument("--as-of", type=_as_of, metavar="YYYY-MM-DD",
+                            help="anchor the settling period at midnight UTC (default: now). Pin HEAD separately.")
     u.set_defaults(fn=cmd_audit)
 
     us = sub.add_parser("audit-score", help="score a filled audit sheet: precision with a 95% range")
     us.add_argument("sheet")
     us.set_defaults(fn=cmd_audit_score)
 
-    d = sub.add_parser("demo", help="one-command tour on a SYNTHETIC repo (planted pattern, ~5 seconds)")
+    d = sub.add_parser("demo", help="one-command tour on a SYNTHETIC repo (planted pattern)")
     d.add_argument("-o", "--output", help="where to write the HTML (default circadian-demo-SYNTHETIC.html)")
     d.add_argument("--keep", help="build the synthetic repo at this new path instead of a temp folder")
     d.add_argument("--open", action="store_true", help="open the report in your browser")

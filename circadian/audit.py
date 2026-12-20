@@ -11,6 +11,7 @@ import random
 import re
 
 from .gitdata import Commit, git
+from .report import plural
 from .stats import wilson
 from .szz import DIFF_FLAGS, SKIP_PATH, _changed_files
 
@@ -66,13 +67,14 @@ def _day(c: Commit) -> str:
 def build_sheet(repo: str, name: str, sample: list[dict], by_sha: dict[str, Commit], total_pairs: int, seed: int,
                 max_fixes: int) -> str:
     out = [f"# Circadian tracer audit: {name}", "",
-           f"{len(sample)} traced pairs drawn at random (seed {seed}, `--max-fixes {max_fixes}`) from "
-           f"{total_pairs} traced pairs, at most one per fix commit.", "",
-           "A pair says: the **fix** changed lines that the **origin** commit wrote, so the origin is counted as "
-           "having \"later needed a fix\". For each pair, look at the origin's lines and the fix's change, then "
+           f"{plural(len(sample), 'traced pair')} drawn at random (seed {seed}, `--max-fixes {max_fixes}`) from "
+           f"{plural(total_pairs, 'traced pair')}, at most one per fix commit.", "",
+           "Private sheet. Keep subjects, files, code and diffs outside the checkout.", "",
+           "Git attributes lines changed by a possible **fix** to a candidate **origin**. "
+           "Check the excerpts and the fix's change, then "
            "tick exactly one box with `[x]`. Mark \"real bug origin\" only if the origin plausibly introduced the bug "
            "the fix repairs. Mark \"not a bug origin\" if the fix is not a bug fix, or the origin only moved, renamed "
-           "or reformatted the lines. Use \"can't tell\" freely. Then run `python3 -m circadian audit-score <this file>`.",
+           "or reformatted the lines. Use \"can't tell\" freely. Pass the saved path to `python3 -m circadian audit-score`.",
            "Run `python3 -m circadian ...` commands from inside the circadian folder (the one that contains the `circadian` package).",
            ""]
     for i, p in enumerate(sample, 1):
@@ -83,7 +85,7 @@ def build_sheet(repo: str, name: str, sample: list[dict], by_sha: dict[str, Comm
                 f"- Origin: `{o.sha[:12]}` {o.subject} ({_day(o)})",
                 f"- Fix: `{f.sha[:12]}` {f.subject} ({_day(f)})",
                 f"- File: `{p['path']}`", "",
-                "Blamed lines as they were in the origin (line number in the fix's parent):", "",
+                "Blamed lines and line numbers in the fix's parent (the origin may differ):", "",
                 "~~~text", *blamed, "~~~", "",
                 "The fix's change around those lines:", "",
                 "~~~diff", *diff, "~~~", "",

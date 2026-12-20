@@ -1,3 +1,6 @@
 __pycache__/
 *.pyc
 circadian-*.html
+# Generated sheets can contain private source and diffs.
+audit.md
+circadian-audit-*.md

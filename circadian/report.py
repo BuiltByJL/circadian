@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import math
+import shlex
 from datetime import datetime
 
 from .stats import Profile
@@ -24,7 +25,8 @@ def pct(x: float) -> str:
 
 
 def plural(n: int, word: str) -> str:
-    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+    suffix = "es" if word.endswith("fix") else "s"
+    return f"{n} {word}" if n == 1 else f"{n} {word}{suffix}"
 
 
 def overall_verdict(profile: Profile) -> str:
@@ -92,7 +94,7 @@ def clock_svg(profile: Profile, size: int = 460) -> str:
         d = (f"M{x0:.1f},{y0:.1f} L{x1:.1f},{y1:.1f} A{r:.1f},{r:.1f} 0 0 1 {x2:.1f},{y2:.1f} "
              f"L{x3:.1f},{y3:.1f} A{inner},{inner} 0 0 0 {x0:.1f},{y0:.1f} Z")
         lo, hi = b.interval()
-        tip = (f"{_hour_label(h)}-{_hour_label((h + 1) % 24)}: {b.needed_fix} of {b.commits} commits linked to possible fixes "
+        tip = (f"{_hour_label(h)}-{_hour_label((h + 1) % 24)}: {b.needed_fix} of {plural(b.commits, 'commit')} linked to possible fixes "
                f"({pct(b.rate)}; 95% range {pct(lo)}-{pct(hi)})" + (" - too little data" if thin else
                ". Single hours are noisy; the verdicts use 4-hour blocks."))
         if not b.commits:
@@ -259,20 +261,29 @@ def left_out_note(meta: dict) -> str:
     return f"<p class=sub>{text.strip()}</p>" if text else ""
 
 
-def examples_html(examples: list[dict] | None) -> str:
+def examples_html(examples: list[dict] | None, demo_repo: str | None = None) -> str:
     if not examples:
         return ""
     items = []
     for e in examples:
         items.append(
             f"<li><code>{e['sha'][:8]}</code> recorded at <b>{e['time']}</b> by author timestamp: "
-            f"\u201c{html.escape(e['subject'])}\u201d<br><span class=sub>changed {e['days']} days later by "
+            f"\u201c{html.escape(e['subject'])}\u201d<br><span class=sub>changed {plural(e['days'], 'day')} later by "
             f"<code>{e['fix_sha'][:8]}</code> \u201c{html.escape(e['fix_subject'])}\u201d</span></li>")
-    why = ("" if examples[0].get("flagged") else
-           ", the block the 2011 paper is about (not flagged in this repo: these show the method, not a finding)")
-    return (f"<h2>Receipts: real commits from {html.escape(examples[0]['block'])}{why}</h2>"
-            "<p class=sub>Commits from this block linked to a possible fix. Check any of them with "
-            "<code>git show &lt;id&gt;</code>.</p><ul class=ex>" + "".join(items) + "</ul>")
+    first = examples[0]
+    why = "" if first.get("flagged") else " This block was not flagged."
+    kind = "Synthetic commits" if demo_repo else "Commits"
+    fix = html.escape(first["fix_sha"][:8])
+    directions = f"In the analyzed repo, inspect the first possible fix with <code>git show {fix}</code>."
+    if demo_repo:
+        path = html.escape(shlex.quote(demo_repo))
+        directions = (
+            "Run these from the folder where you started the demo (bash or zsh). "
+            "The second command saves a private audit sheet in a new temporary directory."
+            f"<br><code>git -C {path} show {fix}</code>"
+            f'<br><code>python3 -m circadian audit {path} --max-fixes 100000 -o "$(mktemp -d)/audit.md"</code>')
+    return (f"<h2>Receipts: {kind} from {html.escape(first['block'])} linked to possible fixes</h2>"
+            f"<p class=sub>{directions}{why}</p><ul class=ex>" + "".join(items) + "</ul>")
 
 
 def scroll_table(table: str, label: str) -> str:
@@ -294,7 +305,9 @@ def hourly_details(profile: Profile) -> str:
 
 
 def render(repo_name: str, profile: Profile, meta: dict, people: list[Profile] | None = None,
-           examples: list[dict] | None = None) -> str:
+           examples: list[dict] | None = None, *, demo_repo: str | None = None) -> str:
+    demo_note = ('<p class=sub>Synthetic history with a planted pattern. The examples include the local demo path.</p>'
+                 if demo_repo else '')
     people_html = ""
     if people:
         rows = []
@@ -337,9 +350,10 @@ th{{color:var(--text-secondary);font-weight:500}} .n{{text-align:right;font-vari
 .caveat{{border-left:3px solid var(--grid);padding:4px 16px;color:var(--text-secondary);font-size:14px}}
 </style></head><body><main>
 <h1>Circadian: <code>{html.escape(repo_name)}</code> links to possible fixes</h1>
-<p class=sub>{header_counts(meta, profile)} {meta['fixes']} of {meta.get('total_fixes', meta['fixes'])} possible fixes examined, {meta.get('linked_fixes', 'unknown')} linked to counted commits{meta.get('window_note', '')}{meta.get('fail_note', '')}. Generated {datetime.now().strftime('%b %d, %Y %H:%M')}.</p>
+{demo_note}
+<p class=sub>{header_counts(meta, profile)} {meta['fixes']} of {plural(meta.get('total_fixes', meta['fixes']), 'possible fix')} examined, {meta.get('linked_fixes', 'unknown')} linked to counted commits{meta.get('window_note', '')}{meta.get('fail_note', '')}. Generated {datetime.now().strftime('%b %d, %Y %H:%M')}.</p>
 <p class=lead>{headline(profile)}</p>
-<p class=sub>“Safer” and “riskier” describe lower and higher link rates only. The six block comparisons are unadjusted. A link is a reason to review the diff.</p>
+<p class=sub>“Safer” and “riskier” describe lower and higher link rates only. The six block comparisons are unadjusted. The optional review prompt ignores the contributor-adjusted estimate. Do not judge people by their working hours.</p>
 <p class=sub>"Later needed a fix" means a possible fix changed lines attributed to this commit (traced with <code>git blame</code>). {hour_note(profile)}</p>
 <div class=grid>
 {clock_svg(profile)}
@@ -357,15 +371,16 @@ th{{color:var(--text-secondary);font-weight:500}} .n{{text-align:right;font-vari
 <p class=sub>"Riskier" or "safer" only when the 95% range does not include the repo average. "Size alone predicts" is the share we'd expect if only commit size mattered (bigger commits touch more lines, so fixes land on them more often). "Who alone predicts" is the share we'd expect from each author's own average, if the hour didn't matter at all. These estimates use other hours. A close match suggests another possible explanation. Neither check proves cause.</p>
 {scroll_table(block_table, "Four-hour blocks")}
 {left_out_note(meta)}
-{examples_html(examples)}
+{examples_html(examples, demo_repo)}
 {people_html}
 <h2>What this does and doesn't mean</h2>
 <div class=caveat>
 <p>A commit "later needed a fix" when a newer commit whose message looks like a bug fix changed lines it wrote (the SZZ method, Sliwerski, Zimmermann &amp; Zeller, 2005). That is a guess: some "fixes" aren't bugs, and some bugs are never fixed or never called a fix.</p>
-<p><b>How good is that guess?</b> An AI reader marked 17 of 48 decided Flask pairs as likely bug origins (35%, 95% range 23%-50%). Two of the 50 sampled pairs were undecided. Other repos may differ. Check your own repo with <code>python3 -m circadian audit</code>.</p>
+<p>Deletion-only commits can count in the denominator even though they add no lines for a later fix to trace.</p>
+<p><b>Private Flask audit (UNVERIFIED).</b> The reported AI labels mark 17 of 48 decided pairs as likely bug origins (35%, 95% range 23%-50%). Two of the 50 sampled pairs were undecided. The sheets are private. See the usage guide to audit your own repo.</p>
 <p>Checking six blocks increases the chance of a false alarm. The block intervals are unadjusted. Treat a single flagged block as a lead to check, not a finding.</p>
 <p>This shows a pattern, not a cause. Late-night commits may differ in other ways (rushed deadlines, different people, bigger changes).</p>
 <p>The idea comes from Eyolfson, Tan &amp; Lam, "Do Time of Day and Developer Experience Affect Commit Bugginess?" (MSR 2011), which found midnight-4 AM commits buggier in the projects they studied. Your repo may differ, and that is what this tool checks.</p>
-<p>The newest {meta['settle_days']} days of commits ({profile.excluded_recent} commits) are left out: bugs in them may not be found yet.</p>
+<p>The settling period is {plural(meta['settle_days'], 'day')}. We exclude {plural(profile.excluded_recent, 'recent commit')} because bugs may take time to surface.</p>
 </div>
 </main></body></html>"""

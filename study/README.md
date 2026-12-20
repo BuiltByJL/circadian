@@ -2,7 +2,7 @@
 
 This folder holds the inputs behind the re-test in the main [README](../README.md#did-the-2011-midnight-effect-hold-up-a-re-test-on-9-repos). With it you can recompute every pooled number yourself, using this repo's own code.
 
-**Honest limit first.** The first local commit of these files was on Dec 11, 2026, after the results (Dec 10). Only the redacted version is in the public history. The times in the pre-registration are from our own notes. There is no outside timestamp, so they are self-reported. Read [`prereg-and-skips.md`](prereg-and-skips.md) with that in mind.
+**Honest limit first.** These files first appear in the supplied history on Dec 19, 2026 (`3dda518`). The reported private Dec 11 commit is UNVERIFIED. The times in the pre-registration are from our own notes. There is no outside timestamp, so they are self-reported. Read [`prereg-and-skips.md`](prereg-and-skips.md) with that in mind.
 
 ## What's here
 
@@ -14,7 +14,7 @@ This folder holds the inputs behind the re-test in the main [README](../README.m
 | `study-2026-12-10.html`, `.json` | The study page and its numbers, from Dec 10. The HTML title and caveat have been updated. The numbers are unchanged. |
 | `audits/*.md` | The extra tracer hand-checks (20 random pairs each, seed 2029) for tensorflow/models, postgres and transformers. Labelled by Claude, an AI reader, not a human. Not pre-registered. |
 
-## Recompute the pooled numbers (about 1 second)
+## Recompute the pooled numbers
 
 From the repo's top folder (the one with `circadian/` inside):
 
@@ -47,21 +47,25 @@ for k in ('primary','secondary'):
 
 You should get primary fixed **1.06 (0.92-1.22)**, random **0.99 (0.77-1.26)**, I² 53%, and secondary **0.95 (0.85-1.06)** both ways. Changing the input order changes the row order.
 
-Re-score a hand-check sheet:
+The [license checklist](AUDIT-LICENSES.md) covers all three sheets. Their excerpts come from each fix's parent, even where the archived label says origin. Re-score the sheets from the top folder.
 
 ```bash
 python3 -m circadian audit-score study/audits/audit-tensorflow__models-labelled-claude.md
+python3 -m circadian audit-score study/audits/audit-postgres__postgres-labelled-claude.md
+python3 -m circadian audit-score study/audits/audit-huggingface__transformers-labelled-claude.md
 ```
 
 That gives 5/20 = 25% (11%-47%). postgres gives 6/20 = 30% (15%-52%), transformers 8/20 = 40% (22%-61%).
 
 ## Re-run a repo from scratch
 
-Each per-repo file came from Circadian commit `a27ca09` with the same command for every repo:
+Try the current CLI with the synthetic history from the [optional demo](../README.md#optional-synthetic-demo). Run this from the Circadian top folder.
 
 ```bash
-python3 -m circadian report <clone> --max-fixes 400 --anon --json <repo>.json
+python3 -m circadian report ../circadian-synthetic --as-of 2026-12-10 --max-fixes 400 --anon --no-cache --json synthetic-check.json -o circadian-synthetic-check.html
 ```
+
+For a study project, substitute a full clone at the chosen revision and change the output names. The revisions below are reported run settings. The saved aggregates do not establish them independently. The reported study code was `a27ca09`. The pilot used a different fix limit of 100000.
 
 | Repo | Commit it was run on |
 |---|---|
@@ -76,6 +80,6 @@ python3 -m circadian report <clone> --max-fixes 400 --anon --json <repo>.json
 | postgres/postgres | `316196181dd2` |
 | Flask (pilot, Circadian `fb3b902`) | `49943b5a` |
 
-Clone with full history and check out that commit first. Results also depend on the day you run it, because commits from the last 30 days are left out. We have not re-run the 9 repos from scratch since Dec 10 (UNVERIFIED that a fresh run matches byte for byte).
+With the current CLI, `--as-of 2026-12-10` anchors the 30-day settling period at midnight UTC. It applies to author timestamps. It does not rewind Git or remove later fixes. Pin the revision separately. The date here is an example. The saved `made` timestamps lack a UTC offset and do not establish the exact cutoff. Older versions lack this flag.
 
-For the historical tracer, use the commits above. The current version also handles UTC dates on older Python versions, unusual Git records and formatter names in ordinary subjects. The saved study inputs remain unchanged.
+Use the saved inputs above for the published estimates. Fresh upstream reruns and exact historical cutoffs are UNVERIFIED. New reports also handle quoted revert subjects and submodule pointers differently. No saved result has been recalculated.
