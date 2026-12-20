@@ -37,7 +37,7 @@ Repos with no other hours or zero linked commits across both groups are excluded
 
 ## Check the tracer yourself
 
-Save audit sheets **outside the checkout**. They include commit subjects, filenames, source and diffs. Only `audit.md` and `circadian-audit-*.md` are ignored here. Custom names and other repositories may have no protection. The [tracked sheets](../study/AUDIT-LICENSES.md) require a license review before release.
+Save audit sheets **outside the checkout**. They include commit subjects, filenames, source and diffs. Only `audit.md` and `circadian-audit-*.md` are ignored here. Custom names and other repositories may have no protection. The [tracked sheets](../study/AUDIT-LICENSES.md) quote other projects; their notices are in `study/audits/THIRD-PARTY-NOTICES.md`.
 
 Run this in bash or zsh from the README folder after the optional synthetic demo. Use a private directory outside the checkout. The first line creates a temporary directory under the system temporary path. For a lasting copy, use your own private location.
 

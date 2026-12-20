@@ -1,5 +1,7 @@
 # Circadian tracer audit: tensorflow__models
 
+> Contains short excerpts from another open-source project under its own license. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
 20 traced pairs drawn at random (seed 2029, `--max-fixes 400`) from 640 traced pairs, at most one per fix commit.
 
 A pair says: the **fix** changed lines that the **origin** commit wrote, so the origin is counted as having "later needed a fix". For each pair, look at the origin's lines and the fix's change, then tick exactly one box with `[x]`. Mark "real bug origin" only if the origin plausibly introduced the bug the fix repairs. Mark "not a bug origin" if the fix is not a bug fix, or the origin only moved, renamed or reformatted the lines. Use "can't tell" freely. Then run `python3 -m circadian audit-score <this file>`.

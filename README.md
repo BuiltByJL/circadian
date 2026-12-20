@@ -40,7 +40,7 @@ python3 -m circadian install-hook ../circadian-synthetic
 
 The report is `circadian-circadian-synthetic.html` for this example. The hook uses a snapshot. Rerun `report` to refresh it. By default it only suggests a review. Keep this installation in place. To uninstall, remove the unchanged hook at the printed path. [Existing hooks and custom paths](docs/USAGE.md#local-hooks) need special care.
 
-**Privacy.** Analysis runs locally. Git settings and browser behavior are outside the tool's control. `--anon` hides commit subjects and the default people table. Repo names and commit IDs remain visible. The private cache in `.git/circadian.json` can contain emails. Use `--no-cache` to skip it when you only want a report. Save [audit sheets](docs/USAGE.md#check-the-tracer-yourself) outside the checkout. They include subjects, filenames, source and diffs. Review the [upstream licenses](study/AUDIT-LICENSES.md) before distributing the three tracked sheets.
+**Privacy.** Analysis runs locally. Git settings and browser behavior are outside the tool's control. `--anon` hides commit subjects and the default people table. Repo names and commit IDs remain visible. The private cache in `.git/circadian.json` can contain emails. Use `--no-cache` to skip it when you only want a report. Save [audit sheets](docs/USAGE.md#check-the-tracer-yourself) outside the checkout. They include subjects, filenames, source and diffs. The three tracked sheets quote other open-source projects; keep [their notices](study/audits/THIRD-PARTY-NOTICES.md) with them.
 
 ## Why
 

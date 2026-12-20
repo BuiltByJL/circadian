@@ -47,7 +47,7 @@ for k in ('primary','secondary'):
 
 You should get primary fixed **1.06 (0.92-1.22)**, random **0.99 (0.77-1.26)**, I² 53%, and secondary **0.95 (0.85-1.06)** both ways. Changing the input order changes the row order.
 
-The [license checklist](AUDIT-LICENSES.md) covers all three sheets. Their excerpts come from each fix's parent, even where the archived label says origin. Re-score the sheets from the top folder.
+Upstream licenses for all three sheets are in [audits/THIRD-PARTY-NOTICES.md](audits/THIRD-PARTY-NOTICES.md). Their excerpts come from each fix's parent, even where the archived label says origin. Re-score the sheets from the top folder.
 
 ```bash
 python3 -m circadian audit-score study/audits/audit-tensorflow__models-labelled-claude.md
